@@ -220,7 +220,7 @@ In a page without a build step, import the single-file browser build from a CDN,
 
 ```html
 <script type="module">
-  import { createSimulator } from 'https://cdn.jsdelivr.net/npm/schemasim@0.1.0/dist/schemasim.browser.js';
+  import { createSimulator } from 'https://cdn.jsdelivr.net/npm/schemasim@0.2.0/dist/schemasim.browser.js';
 </script>
 ```
 

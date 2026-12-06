@@ -1,6 +1,6 @@
 {
   "name": "schemasim",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Simulate valid tabular datasets from a JSON Schema and optional summary statistics — skip patterns, sentinel codes, nested longitudinal values and missing data included. Runs in the browser and on the command line.",
   "type": "module",
   "license": "MIT",

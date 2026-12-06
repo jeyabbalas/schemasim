@@ -22,7 +22,7 @@ npm install schemasim
 |---|---|---|
 | `schemasim` | everything on this page except the Node.js section | browsers, Node.js, workers |
 | `schemasim/node` | the above, plus reading schema packages and writing files | Node.js 22 or later |
-| `schemasim/browser` | the main entry as one self-contained, minified file; from a CDN, `https://cdn.jsdelivr.net/npm/schemasim@0.1.0/dist/schemasim.browser.js` | browsers without a build step |
+| `schemasim/browser` | the main entry as one self-contained, minified file; from a CDN, `https://cdn.jsdelivr.net/npm/schemasim@0.2.0/dist/schemasim.browser.js` | browsers without a build step |
 | `schemasim/spec.schema.json` | the JSON Schema of the specification format | |
 
 The main entry does not touch the file system or the network. Schemas go in as parsed JSON:
