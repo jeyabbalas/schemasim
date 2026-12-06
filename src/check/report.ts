@@ -660,11 +660,20 @@ export function buildReport(simulator: Simulator, options: CheckOptions = {}): C
   let done = 0;
   const started = performance.now();
   const hasErrors = issues.some((issue) => issue.severity === 'error');
+  // What the schema requires of the table as a whole. The run makes the pilot's records, record
+  // for record, so a pilot that reaches the size of the run tells whether its table passes.
+  const tableCheck = model.tableCheck;
+  const table = tableCheck?.start(0);
+  let runTally = table !== undefined && feasible && intended === 0 ? table.tally() : undefined;
   try {
     for (; done < count; done++) {
       const record = simulator.pilotRecord(done, total, diagnostics);
       if (sample.length < keep) sample.push(record);
       walker.record(engine.root, record);
+      if (table !== undefined) {
+        table.add(record);
+        if (feasible && done + 1 === intended) runTally = table.tally();
+      }
     }
   } catch (error) {
     // A table whose rows must differ can run out of rows: that ends the pilot, and it is an
@@ -677,6 +686,28 @@ export function buildReport(simulator: Simulator, options: CheckOptions = {}): C
     }
   }
   const milliseconds = performance.now() - started;
+
+  if (failure === undefined && tableCheck !== undefined && table !== undefined) {
+    if (runTally !== undefined) {
+      try {
+        simulator.settleTable([runTally]);
+      } catch (error) {
+        failure = asSchemaSimError(error, 'generation', 'The table could not be checked').message;
+        issues.push({ severity: 'error', code: 'table', path: '', message: failure });
+      }
+    } else if (done > 0) {
+      // A pilot shorter than the run: a hint, since more records can still meet what the table needs, or fail it.
+      const reasons = tableCheck.settle(table.tally(), 3);
+      if (reasons.length > 0) {
+        issues.push({
+          severity: 'warning',
+          code: 'table',
+          path: '',
+          message: `Taken as a table, the ${done} records of the pilot fail what the schema requires of the table as a whole: ${reasons.map((reason) => `${reason.instancePath === '' ? '' : `${reason.instancePath}: `}${reason.message}`).join('; ')}. ${intended === undefined ? 'The simulated table' : `The table of ${intended} records`} is checked once it is complete, and rejected if it fails.`,
+        });
+      }
+    }
+  }
 
   // Rows that must differ can also run out after the pilot has ended. Only drawing on to the
   // size of the intended run tells whether it can be had; those records are not looked at.

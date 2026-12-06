@@ -2,12 +2,15 @@
  * Checkers for the JSON Schema `format` values schemasim understands.
  *
  * JSON Schema 2020-12 treats `format` as an annotation, so the validator only consults these
- * when it is created with `assertFormats: true`. The generator also uses them to double-check
- * the strings it produces for a format. Each checker implements the grammar the specification
- * points at (RFC 3339 for dates and times, RFC 5321 for e-mail, RFC 1123 for host names,
- * RFC 2673/4291 for IP addresses, RFC 3986 for URIs, RFC 4122 for UUIDs, RFC 6901 for JSON
- * Pointers, ECMA-262 for regular expressions) and is deliberately strict: no surrounding
- * whitespace, ASCII digits only, real calendar dates.
+ * when it is created with `assertFormats: true`. The generator does not call them: it builds the
+ * strings of a format to fit it (src/engine/strings.ts). Only with `assertFormats: true` are
+ * those strings held to these checkers, when each finished record is proven valid; otherwise a
+ * string is checked against its `pattern` and lengths, not against its `format`.
+ *
+ * Each checker implements the grammar the specification points at (RFC 3339 for dates and
+ * times, RFC 5321 for e-mail, RFC 1123 for host names, RFC 2673/4291 for IP addresses, RFC 3986
+ * for URIs, RFC 4122 for UUIDs, RFC 6901 for JSON Pointers, ECMA-262 for regular expressions)
+ * and is deliberately strict: no surrounding whitespace, ASCII digits only, real calendar dates.
  */
 
 const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];

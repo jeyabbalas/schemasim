@@ -180,7 +180,7 @@ On a laptop (Apple M5 Pro), with every record validated against the schema befor
 | [Cohort follow-up](examples/cohort-followup), to Parquet | 14 (1 nested), 4 rules | 39,000 records/s | 195,000 records/s |
 | [Juniper Ridge](examples/juniper-ridge), to Parquet | 60 (6 nested), 45 rules | 8,300 records/s | 39,000 records/s |
 
-From 100,000 records on, the command line writes Parquet unless you name another format. `--no-validate` skips the proof of validity for a little more speed.
+From 100,000 records on, the command line writes Parquet unless you name another format. `--no-validate` skips the proof of validity (of each record, and of the table as a whole) for a little more speed.
 
 ## As a library
 
@@ -234,6 +234,7 @@ Other exports: `describe` and `renderDescriptionText` (what `schemasim describe`
 - Coded variables as `enum`, `const`, or `oneOf`/`anyOf` of `const` with a `title` per level. Numbers with `minimum`, `maximum`, `multipleOf`. Text with `pattern`, `format`, `minLength`, `maxLength`.
 - Rules as `if`/`then`/`else`, `allOf`, `anyOf`, `oneOf`, `not`, `dependentRequired`, `dependentSchemas`, at the record level or inside nested values. `additionalProperties` and `unevaluatedProperties` are honoured.
 - Nested values as `type: object` (a group, or a lookup with `additionalProperties`/`patternProperties`) and `type: array` (lists of values or of entries, with `minItems`, `maxItems`, `uniqueItems`, `contains`).
+- Conditions on the table as a whole, beside its `items`: `minItems`, `maxItems` and `uniqueItems` are met as the table is made. Anything else (`contains`, `prefixItems`, `anyOf`, `oneOf`, `not` or `if` over the whole array, `unevaluatedItems`, `const`, `enum`) is checked once the table is complete: records are not steered towards it, and a table that fails it is rejected, never written. A `uniqueItems` that applies to the table only under such a condition is not supported.
 
 Schemas written by the [schemify](https://github.com/jeyabbalas/skills) skill are the main target, and schemasim reads their annotations: `x-value-kind: "sentinel"` (a special code), `x-role` (`primary key`, `entity key`, `time key`: unique identifiers, numbered entries, rising dates), `x-unit`, `x-universe` and `x-variable-group` (shown in reports). Plain schemas without annotations work too: special codes are then recognised from their labels ("Not applicable", "Refused") and from conventional codes, `schemasim describe` shows how each one was read, and the `kinds` section of a specification corrects a wrong guess.
 

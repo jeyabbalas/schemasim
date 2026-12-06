@@ -592,6 +592,8 @@ A rule written from the side of the follow-up question (its condition asks for a
 
 **The schema always wins.** Every record is valid against it, whatever the specification says. The specification chooses among the values that the schema, with its rules, still allows for the record at hand.
 
+The table as a whole is held to the schema too. Its number of records and `uniqueItems` are met as it is made. What else the index schema requires of the whole array (`contains`, `prefixItems`, `anyOf` or `not` over the array…) is not aimed for while records are drawn: the complete table is checked against it and rejected if it fails. A specification that makes such a table unlikely, say a `contains` that asks for a case when cases are rare, stops the run with a message that says which condition failed.
+
 For each record, variables are drawn one after the other. When a variable's turn comes:
 
 1. The rules of the schema are applied to what has been drawn so far. They may fix the value (a skip code), forbid some values (no prostate cancer in women), or leave everything open.
@@ -625,7 +627,7 @@ The report also gives the order in which variables are drawn, the figure each ca
 
 The summary counts as specified the variables the specification mentions: an entry under `variables`, a joint table, a correlation, or a rate under `missing`. An identifier or an entry number that nobody mentioned is shown as what it is by its role.
 
-**Can the run be made at all?** The check answers that too. The run that counts is the one given with `--plan`, else the `records` of the specification, else the default. If the table cannot have that many records (an identifier with fewer values, `maxItems`, `minItems`, or rows that must all differ and run out), that is an error of the report, in the words `schemasim simulate` would stop with, and no time is estimated. The pilot is then as large as the table can be, so the rest of the report is still there. Whether rows that must differ run out is found by drawing them, up to 100,000 records.
+**Can the run be made at all?** The check answers that too. The run that counts is the one given with `--plan`, else the `records` of the specification, else the default. If the table cannot have that many records (an identifier with fewer values, `maxItems`, `minItems`, or rows that must all differ and run out), that is an error of the report, in the words `schemasim simulate` would stop with, and no time is estimated. The pilot is then as large as the table can be, so the rest of the report is still there. Whether rows that must differ run out is found by drawing them, up to 100,000 records. What the schema requires of the table as a whole is checked the same way: when the pilot reaches the size of the run, its first records are the run's table, and a table that fails is an error (`table`); a shorter pilot that fails is a warning, since more records may still meet the condition, or fail it.
 
 ## Messages
 
@@ -653,6 +655,7 @@ Errors — the specification cannot be used until they are fixed:
 | `bad-joint`, `bad-correlations`, `bad-latent`, `name-clash`, `bad-missing`, `bad-kinds`, `bad-kind`, `bad-order` | malformed sections |
 | `not-a-list`, `not-in-a-list`, `not-a-property`, `not-enumerable`, `required-property`, `bad-count`, `bad-include`, `bad-ascending`, `bad-decimals`, `bad-records` | an option used where it does not apply |
 | `generation` | no valid record could be produced at all, or a table whose rows must all differ ran out of rows before the planned number |
+| `table` | the table of the planned run, which the pilot made record for record, fails what the schema requires of the table as a whole; simulating stops with the same message |
 | `usage` | the table cannot have the number of records planned or asked for by `records`; simulating stops with the same message |
 | `schema`, `spec` | the schema could not be read, or something in the specification went wrong that no other message covers; `check` reports here what simulating would throw |
 
@@ -671,4 +674,5 @@ Warnings — the specification works, but look:
 | `calibration-skipped` | too few records to fit a model to an overall figure, or no intercept gives it |
 | `retries` | many records needed more than one attempt |
 | `formula-out-of-range` | a formula often gives values the schema does not allow |
+| `table` | the records of a pilot shorter than the run, taken as a table, fail what the schema requires of the table as a whole |
 | `schema` | something about the schema itself that you should know |

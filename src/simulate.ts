@@ -11,6 +11,7 @@ import { valueKey, type Json, type JsonObject } from './json.js';
 import { hashString32 } from './rng.js';
 import { compileModel, type RecordModel, type TableModel, type ValueModel } from './schema/model.js';
 import { SchemaSet, type SchemaDocument } from './schema/resolve.js';
+import type { TableTally } from './schema/table.js';
 import type { ValidationIssue } from './schema/validate.js';
 import { applySpec, type AppliedSpec } from './spec/apply.js';
 import { Issues, didYouMean, formatIssue, type Issue } from './spec/issues.js';
@@ -26,7 +27,10 @@ export interface SimulatorOptions {
   root?: string;
   /** Seed of the random numbers (overrides the specification's). The same seed gives the same data. */
   seed?: number | string;
-  /** Prove every record valid against the schema before it is returned. Default true. */
+  /**
+   * Prove every record valid against the schema before it is returned, and a whole table
+   * against what the schema requires of the table as a whole. Default true.
+   */
   validate?: boolean;
   /** Treat `format` (date, email…) as a constraint when validating. Default false, as in JSON Schema 2020-12. */
   assertFormats?: boolean;
@@ -52,6 +56,13 @@ export interface BatchOptions {
    * Default: `start` plus the number of records.
    */
   total?: number;
+  /**
+   * Receives the tally of the table check when these records are one part of the table rather
+   * than all of it (see `total`, `start`): whoever makes the other parts adds the tallies up and
+   * settles them with `Simulator.settleTable`.
+   * @internal
+   */
+  onTally?: (tally: TableTally) => void;
 }
 
 /** Run one step of preparing a simulator: whatever it throws comes out as a `SchemaSimError`. */
@@ -415,19 +426,27 @@ export class Simulator {
     return out;
   }
 
-  /** Simulate `count` records in batches, for output that is written as it is produced. */
+  /**
+   * Simulate `count` records in batches, for output that is written as it is produced. When the
+   * batches make up the whole table (from record 0, and no larger `total`), the table is checked
+   * against what the schema requires of the table as a whole once the last batch has been taken:
+   * the generator throws then if the table fails.
+   */
   *batches(count = this.defaultRecords, options: BatchOptions = {}): Generator<JsonObject[]> {
     const start = options.start ?? 0;
     const batchSize = Math.max(1, Math.floor(options.batchSize ?? 1000));
     this.checkCount(count, start, options.total);
     const dedupe = this.dedupe && !this.rowsAreDistinctByChance(options.total ?? start + count);
+    const table = this.recordOptions.validate === false ? undefined : this.model.tableCheck?.start(start);
     for (let done = 0; done < count; ) {
       const size = Math.min(batchSize, count - done);
       const batch = new Array<JsonObject>(size);
       let index = start + done;
       try {
         for (let i = 0; i < size; i++, index++) {
-          batch[i] = dedupe ? this.distinctRecord(index, this.diagnostics) : this.engine.record(index, this.diagnostics, this.recordOptions);
+          const record = dedupe ? this.distinctRecord(index, this.diagnostics) : this.engine.record(index, this.diagnostics, this.recordOptions);
+          table?.add(record);
+          batch[i] = record;
         }
       } catch (error) {
         // The last resort: something no check foresaw (a number no distribution can take, say).
@@ -436,6 +455,34 @@ export class Simulator {
       done += size;
       yield batch;
     }
+    if (table !== undefined) {
+      if (start === 0 && (options.total ?? count) === count) this.settleTable([table.tally()]);
+      else options.onTally?.(table.tally());
+    }
+  }
+
+  /**
+   * Check a whole table against what the schema requires of the table as a whole, from the
+   * tallies of its parts (see `BatchOptions.onTally`). Throws a `SchemaSimError` when it fails.
+   * @internal
+   */
+  settleTable(tallies: readonly TableTally[]): void {
+    const check = this.model.tableCheck;
+    if (check === undefined || tallies.length === 0) return;
+    const tally = check.merge(tallies);
+    const issues = check.settle(tally);
+    if (issues.length === 0) return;
+    const root = this.model.root;
+    const schema = root.title === undefined ? root.name : `${root.name}, "${root.title}"`;
+    throw new SchemaSimError(
+      'generation',
+      [
+        `The simulated table of ${tally.to} record${tally.to === 1 ? '' : 's'} is not valid against the table schema (${schema}):`,
+        ...issues.slice(0, 8).map((issue) => `  ${issue.instancePath === '' ? '(table)' : issue.instancePath}: ${issue.message}`),
+        `Records are made one at a time, and what the schema requires of the table as a whole (${check.keywords.join(', ')}) is checked once the table is complete. Change the specification, or the number of records, so that the table meets it.`,
+      ].join('\n'),
+      { issues },
+    );
   }
 
   /**
@@ -449,7 +496,7 @@ export class Simulator {
   ): Promise<number> {
     const count = options.records ?? this.defaultRecords;
     this.checkCount(count, options.start ?? 0, options.total);
-    const { records: _records, onProgress, batchSize, start, total, ...writerOptions } = options;
+    const { records: _records, onProgress, batchSize, start, total, onTally, ...writerOptions } = options;
     void _records;
     if (format === 'parquet') {
       // Formats that can carry a note say what the file is: nobody should mistake it for real data.
@@ -462,6 +509,7 @@ export class Simulator {
       const batchOptions: BatchOptions = { batchSize: batchSize ?? 2000 };
       if (start !== undefined) batchOptions.start = start;
       if (total !== undefined) batchOptions.total = total;
+      if (onTally !== undefined) batchOptions.onTally = onTally;
       for (const batch of this.batches(count, batchOptions)) {
         await writer.write(batch);
         onProgress?.(writer.rows, count);

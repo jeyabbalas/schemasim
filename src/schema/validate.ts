@@ -311,12 +311,12 @@ function resolveId(id: string, base: string): string {
 }
 
 /** The base URI in effect inside `node`: its own `$id`, when it has one, resolved against the enclosing schema's base. */
-function ownBase(node: SchemaNode, enclosingBase: string): string {
+export function ownBase(node: SchemaNode, enclosingBase: string): string {
   return isObject(node) && typeof node.$id === 'string' ? resolveId(node.$id, enclosingBase) : enclosingBase;
 }
 
 /** The schema path to report for the target of a `$ref`. */
-function referencePath(ref: string, base: string): string {
+export function referencePath(ref: string, base: string): string {
   let href = ref;
   try {
     href = new URL(ref, base).href;

@@ -1,6 +1,6 @@
 /** Simulating straight to files, in one piece or in parallel parts (Node.js only). */
 import { existsSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, rm, stat } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,7 @@ import { createFileSink, type FileSink } from '../io/node.js';
 import { XLSX_MAX_RECORDS } from '../io/xlsx.js';
 import type { Format, WriterOptions } from '../io/types.js';
 import type { SchemaDocument } from '../schema/resolve.js';
+import type { TableTally } from '../schema/table.js';
 import { Simulator, type SimulatorOptions } from '../simulate.js';
 import type { Issue } from '../spec/issues.js';
 import type { SimulationSpec } from '../spec/types.js';
@@ -61,6 +62,12 @@ export interface FileResult {
   retried: number;
   /** Remarks about the specification (warnings; errors would have thrown). */
   issues: Issue[];
+  /**
+   * The tally of the table check, when the file holds one part of the table: `simulateToParts`
+   * adds the tallies of the parts up to check the table as a whole.
+   * @internal
+   */
+  tally?: TableTally;
 }
 
 function formatOf(output: string, format: Format | undefined): Format {
@@ -87,6 +94,10 @@ async function writeWith(
   const writeOptions: Parameters<Simulator['write']>[2] = { ...options.writer, records: count, start };
   if (options.total !== undefined) writeOptions.total = options.total;
   if (options.onProgress) writeOptions.onProgress = options.onProgress;
+  let tally: TableTally | undefined;
+  writeOptions.onTally = (counted) => {
+    tally = counted;
+  };
   if (format === 'xlsx' && count > XLSX_MAX_RECORDS) {
     // Said before a million records are simulated for nothing, and before the file is touched.
     throw new SchemaSimError('usage', `Excel sheets hold at most ${XLSX_MAX_RECORDS.toLocaleString('en-US')} records and ${count.toLocaleString('en-US')} were asked for; use Parquet or CSV for larger datasets.`);
@@ -107,7 +118,7 @@ async function writeWith(
     throw error;
   }
   const info = await stat(options.output);
-  return {
+  const result: FileResult = {
     path: options.output,
     format,
     records: written,
@@ -117,6 +128,8 @@ async function writeWith(
     retried: simulator.diagnostics.retried - before,
     issues: simulator.issues,
   };
+  if (tally !== undefined) result.tally = tally;
+  return result;
 }
 
 /** Simulate records into one file. Memory stays bounded however many records are written. */
@@ -129,7 +142,10 @@ export async function simulateToFile(options: FileOptions): Promise<FileResult> 
   if (start !== undefined) pass.start = start;
   if (onProgress) pass.onProgress = onProgress;
   if (writer) pass.writer = writer;
-  return writeWith(simulator, pass, chosen);
+  const result = await writeWith(simulator, pass, chosen);
+  // A file of records from a later start is a part of a table, but nobody adds its tally to the others.
+  delete result.tally;
+  return result;
 }
 
 export interface PartsOptions extends Omit<FileOptions, 'schemas'> {
@@ -253,5 +269,18 @@ export async function simulateToParts(options: PartsOptions): Promise<FileResult
     }
   };
   await Promise.all(Array.from({ length: lanes }, lane));
+
+  // Each part counted its records against what the schema requires of the table as a whole; together they are the table.
+  const tallies = results.flatMap((result) => (result.tally === undefined ? [] : [result.tally]));
+  for (const result of results) delete result.tally;
+  if (start === 0 && tallies.length === parts) {
+    try {
+      probe.settleTable(tallies);
+    } catch (error) {
+      // The parts would pass for a valid dataset: they are removed.
+      await Promise.all(paths.map((path) => rm(path, { force: true })));
+      throw error;
+    }
+  }
   return results;
 }

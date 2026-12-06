@@ -61,7 +61,7 @@ simulator.record(41);             // record number 41 alone
 | `spec` | none | the [specification](specification.md) |
 | `root` | the specification's `root`, else the only table | which table, when the schemas describe several: the file name of its index schema, the end of its path, its `$id` or its title |
 | `seed` | the specification's, else 1 | number or text; the same seed gives the same data. A number and the same digits as text are different seeds (`5` and `"5"`) |
-| `validate` | `true` | prove every record valid against the schema before returning it |
+| `validate` | `true` | prove every record valid against the schema before returning it, and a complete table against what the schema requires of the table as a whole (`contains`, `prefixItems`, conditions over the whole array) |
 | `assertFormats` | `false` | treat `format` (date, email) as a constraint, which JSON Schema 2020-12 does not by default |
 | `lenient` | `false` | carry on when the specification has errors, ignoring the entries concerned; they are listed in `simulator.issues` |
 | `maxAttempts` | 200 | attempts per record before giving up |
@@ -75,7 +75,7 @@ Building a simulator reads the schema, applies the specification and fits the mo
 |---|---|---|
 | `records(count?, start?)` | `JsonObject[]` | `count` defaults to the specification's `records`, else 100; with `start`, the next `count` records of a dataset that already has `start` |
 | `record(index)` | `JsonObject` | one record by its number (from 0); a number the table cannot have is a `usage` error |
-| `batches(count?, { batchSize?, start?, total? })` | a generator of `JsonObject[]` | batches of 1,000 unless told otherwise; memory stays flat. `total` is the size of the whole dataset when the records are one piece of it: `minItems` and `maxItems` are then judged on the whole |
+| `batches(count?, { batchSize?, start?, total? })` | a generator of `JsonObject[]` | batches of 1,000 unless told otherwise; memory stays flat. `total` is the size of the whole dataset when the records are one piece of it: `minItems` and `maxItems` are then judged on the whole. When the batches make up the whole table, the generator throws after the last batch if the table fails what the schema requires of the table as a whole |
 | `encode(format, { records?, … })` | `Promise<Uint8Array>` | the bytes of a file, held in memory: for small tables |
 | `write(format, sink, { records?, onProgress?, … })` | `Promise<number>` | streams to a [sink](#writing-files); returns the number written |
 | `columns()` | `Column[]` | the columns of the table with their storage types |
@@ -250,7 +250,7 @@ const parts = await simulateToParts({ schemas, spec, records: 20_000_000, output
 - `loadSchemas(path)` reads the JSON Schema files of a folder, at any depth, or an index file together with the files it refers to. The folder may be the whole output of schemify or a repository: what is not a schema is passed over, as [above](#the-files-of-a-folder), and a file that holds a list is told by its first character and never read in. Hidden folders, `node_modules`, `dist`, `build` and `__pycache__` are not entered. A reference that leads out of the folder is followed, and one that is not a relative path is looked up by `$id` among the files around, the nearest first, up to two folders above; other tables lying there are left out. Of two files near by that declare the address, the one whose place fits it is taken. For an index file that was named by itself, a reference that nothing answers by `$id` is given the one file near by whose path ends the same way, and the schema set says so in a warning. A specification is not taken for a schema, so it may sit in the same folder. A file that is not valid JSON or cannot be read is an error when a schema refers to it or its name ends in `.schema.json` (`schema` for the first, `io` for the second), and is passed over otherwise.
 - `loadSchemaPackage(path)` reads the same and resolves to `{ documents, roots, specs, ignored }`: the documents that `loadSchemas` gives, the tables they describe, the specifications found beside them and the files that were passed over. Use it to offer a choice of tables: `simulate({ schemas: documents, root: roots[1].name })`. For an index file that was named by itself, that file comes first among the `roots` when it describes a table, also where another table that it brings along embeds it.
 - `simulateToFile(options)` takes the simulator's options and `output`, `format` (when the extension does not say), `records`, `start`, `onProgress(written, total)` and `writer` (the options of the format). A format that does not exist, a writer option out of range and more records than the format holds are `usage` errors. When a table cannot be finished, the incomplete file is removed, so a truncated file never passes for the dataset.
-- `simulateToParts(options)` adds `parts` and `workers` (default: one per processor). The parts together are exactly the dataset that one file would have held: `minItems` and `maxItems` are judged on the whole, and rows that must differ are different across the parts. `partPaths(output, parts)` gives their names.
+- `simulateToParts(options)` adds `parts` and `workers` (default: one per processor). The parts together are exactly the dataset that one file would have held: `minItems` and `maxItems` are judged on the whole, rows that must differ are different across the parts, and what the schema requires of the table as a whole is checked on all the parts together; the parts of a table that fails it are removed. `partPaths(output, parts)` gives their names.
 - `runCli(argv)` runs the command line and resolves to its exit status.
 
 ## Errors
@@ -261,7 +261,7 @@ Everything schemasim throws on purpose is a `SchemaSimError` with a message writ
 |---|---|---|
 | `schema` | the schema could not be loaded, resolved or understood | `{ candidates }` where the table has to be named, or the name that was given fits none or several: the tables to choose from. With `matches` (the documents) when it fits several |
 | `spec` | the specification has errors | `{ issues }`: every problem with its path, message and hint |
-| `generation` | no valid record could be produced, or a table whose rows must all differ ran out of rows | `{ distinctRecords }` in the second case |
+| `generation` | no valid record could be produced, a table whose rows must all differ ran out of rows, or a complete table fails what the schema requires of the table as a whole | `{ distinctRecords }` in the second case; `{ issues }`, the `ValidationIssue`s of the table, in the third |
 | `io` | a file could not be read or written | |
 | `usage` | an argument is wrong: an unknown format or option, a number of records the table cannot have (more than its identifier or record number has values, outside `minItems` and `maxItems`) | |
 
@@ -298,7 +298,7 @@ schemasim <command> <schema> [options]
 | `--parts <number>` | split the output over this many files, written in parallel |
 | `--workers <number>` | parallel workers for `--parts` (default: one per processor) |
 | `--pretty` | indent JSON output |
-| `--no-validate` | do not prove each record valid before writing it |
+| `--no-validate` | do not prove each record, and the table as a whole, valid before writing it |
 | `--assert-formats` | treat `format` as a constraint |
 | `-q, --quiet` | no progress, notes or summary |
 

@@ -38,6 +38,7 @@ import {
 import { classifyLevel, type KindSource, type ValueKind } from './kinds.js';
 import { NumSet } from './numset.js';
 import type { Located, RootCandidate, SchemaSet } from './resolve.js';
+import { compileTableCheck, type TableCheck } from './table.js';
 import { Validators, type ValidationIssue } from './validate.js';
 
 // ---------------------------------------------------------------------------------------------
@@ -234,6 +235,12 @@ export interface TableModel {
   validateRecord: (record: Json) => boolean;
   /** Why a record is invalid (empty when valid). */
   explainRecord: (record: Json, limit?: number) => ValidationIssue[];
+  /**
+   * What the index schema requires of the table as a whole beyond its rows and their number
+   * (`contains`, `prefixItems`, conditions over the whole array…). Records are not steered
+   * towards it: a finished table is checked against it. Undefined when there is nothing to check.
+   */
+  tableCheck?: TableCheck;
   /** The schema objects that all apply wherever the given one applies (itself, `$ref` targets, `allOf` members). */
   conjuncts: (schema: Located) => Located[];
   /** Things the user should know about the schema (unconstrained variables, unresolved conveniences…). */
@@ -1217,6 +1224,15 @@ export function compileModel(set: SchemaSet, options: CompileOptions = {}): Tabl
     return issues;
   };
 
+  // Rows are proven against the record schemas as they are made; the table check sees to the rest of the index schema.
+  const tableCheck = candidate.kind === 'table' ? compileTableCheck(set, validators, located, new Set(recordSchemas.map((s) => s.node))) : undefined;
+  const tableWarnings =
+    tableCheck === undefined
+      ? []
+      : [
+          `The table schema sets conditions on the table as a whole (${tableCheck.keywords.join(', ')}). Records are not made to meet them: the finished table is checked, and rejected if it fails.`,
+        ];
+
   const model: TableModel = {
     set,
     validators,
@@ -1229,8 +1245,9 @@ export function compileModel(set: SchemaSet, options: CompileOptions = {}): Tabl
     validateRecord,
     explainRecord,
     conjuncts: (schema) => compiler.conjuncts(schema),
-    warnings: [...set.warnings, ...compiler.warnings],
+    warnings: [...set.warnings, ...compiler.warnings, ...tableWarnings],
   };
+  if (tableCheck !== undefined) model.tableCheck = tableCheck;
   if (rootNotes.title !== undefined) model.title = rootNotes.title;
   if (rootNotes.description !== undefined) model.description = rootNotes.description;
   return model;
