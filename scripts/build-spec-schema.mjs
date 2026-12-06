@@ -83,7 +83,7 @@ const schema = {
     records: { type: 'integer', minimum: 0, description: 'How many records to simulate, unless said when simulating.' },
     seed: { type: ['number', 'string'], description: 'Seed of the random numbers: the same seed gives the same data.' },
     decimals: { type: 'integer', minimum: 0, maximum: 12, description: 'Decimal places of non-integer numbers that have no better indication.' },
-    root: { type: 'string', description: 'Which index schema to simulate when the schema set has several: a file name, $id or title.' },
+    root: { type: 'string', description: 'Which table to simulate when the schema files describe several: the file name of its index schema, the end of its path, its $id or its title.' },
     variables: { description: 'How each variable is simulated, by path: age, residence.region, pregnancies[].outcome, codes[], labs.*', type: 'object', additionalProperties: ref('variable') },
     joint: { description: 'Tables of value combinations with their probabilities.', type: 'array', items: ref('joint') },
     correlations: { description: 'Rank correlations between variables (Gaussian copula).', type: 'array', items: ref('correlations') },

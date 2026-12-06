@@ -169,6 +169,35 @@ describe('sample output shown in the documentation', () => {
     }
   });
 
+  it('the list of tables quoted in the guide is what the command prints for the examples folder', async () => {
+    const shown = blockAfter('docs/guide.md', 'it lists the tables').filter((line) => line.trim() !== '');
+    let stderr = '';
+    const streams = { stdout: { write: () => true }, stderr: { write: (text: string) => ((stderr += text), true) } };
+    const status = await runCli(['describe', join(ROOT, 'examples')], streams as never);
+    expect(status).toBe(1);
+    expect(stderr.replace(/^schemasim: /, '').trimEnd().split('\n')).toEqual(shown);
+  });
+
+  it('the three ways the guide gives to name a table of that folder name the same table', async () => {
+    const run = async (...args: string[]): Promise<string> => {
+      let stdout = '';
+      const streams = { stdout: { write: (chunk: string | Uint8Array) => ((stdout += typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk)), true) }, stderr: { write: () => true } };
+      expect(await runCli(args, streams as never), args.join(' ')).toBe(0);
+      return stdout;
+    };
+    const examples = join(ROOT, 'examples');
+    const byRoot = await run('simulate', examples, '--root', 'cohort-followup.schema.json', '-n', '40');
+    const byFile = await run('simulate', join(examples, 'cohort-followup', 'cohort-followup.schema.json'), '-n', '40');
+    expect(JSON.parse(byRoot)).toHaveLength(40);
+    expect(byFile).toBe(byRoot);
+    const template = JSON.parse(await run('init', examples, '--root', 'cohort-followup.schema.json', '-n', '40')) as { root?: string };
+    expect(template.root).toBe('cohort-followup.schema.json');
+    // A specification that states the defaults draws its own numbers: the same table, not the same records.
+    const bySpec = main.simulate({ schemas: await node.loadSchemas(examples), spec: template as never });
+    expect(bySpec).toHaveLength(40);
+    expect(Object.keys(bySpec[0]!)).toEqual(Object.keys((JSON.parse(byRoot) as object[])[0]!));
+  });
+
   it('the fitted figure quoted in the guide is a line of that report', async () => {
     const real = new Set((await report()).map(shape));
     const shown = blockAfter('docs/guide.md', 'The check report prints the target and what was reached:').filter((line) => line.trim() !== '');

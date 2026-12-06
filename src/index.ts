@@ -81,7 +81,10 @@ export type { Column, ColumnType, Format, Sink, TableWriter, WriterOptions } fro
 
 // Schemas, values and errors
 export { SchemaSet } from './schema/resolve.js';
-export type { SchemaDocument } from './schema/resolve.js';
+export type { RootCandidate, SchemaDocument } from './schema/resolve.js';
+// Sorting the files of a folder into the schema set and the rest
+export { looksLikeSchema, looksLikeSpec, readSchemaPackage, withoutSharedFolders } from './schema/package.js';
+export type { IgnoredFile, PackageFile, SchemaPackage } from './schema/package.js';
 export type { ValidationIssue } from './schema/validate.js';
 export type { ValueKind } from './schema/kinds.js';
 export type { Json, JsonObject, SchemaNode } from './json.js';

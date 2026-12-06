@@ -395,7 +395,7 @@ export interface SimulationSpec {
   seed?: number | string;
   /** Decimal places of non-integer values that have no better indication. */
   decimals?: number;
-  /** The index schema to simulate, when the schema set has several (file name, `$id` or title). */
+  /** The table to simulate, when the schemas describe several: the file name of its index schema, the end of its path, its `$id` or its title. */
   root?: string;
   variables?: Record<string, VariableSpec>;
   joint?: JointSpec[];

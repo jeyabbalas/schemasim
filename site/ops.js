@@ -7,14 +7,30 @@ export const version = S.version;
 /** The last simulator, kept so that downloading the same data in another format does not start over. */
 let cached = { key: '', simulator: null };
 
+/**
+ * The table to work on, among those the schema files describe: the one picked on the page; else
+ * the one the specification names ("root", when that is text: anything else there is reported as
+ * a mistake in the specification and decides nothing); else, when the files describe several, the
+ * largest. Every operation decides this the same way, so that what is described is what is simulated.
+ */
+function tableOf(input, set) {
+  if (typeof input.root === 'string' && input.root !== '') return input.root;
+  if (input.spec && typeof input.spec === 'object' && typeof input.spec.root === 'string') return undefined;
+  const roots = set.findRoots();
+  return roots.length > 1 ? roots[0].uri : undefined;
+}
+
 function options(input) {
-  const out = { schemas: input.schemas, spec: input.spec ?? {} };
+  const set = new S.SchemaSet(input.schemas);
+  const out = { schemas: set, spec: input.spec ?? {} };
+  const root = tableOf(input, set);
+  if (root !== undefined) out.root = root;
   if (input.seed !== undefined && input.seed !== null && input.seed !== '') out.seed = input.seed;
   return out;
 }
 
 function simulatorFor(input) {
-  const key = JSON.stringify([input.schemas, input.spec ?? {}, input.seed ?? null]);
+  const key = JSON.stringify([input.schemas, input.spec ?? {}, input.seed ?? null, input.root ?? null]);
   if (cached.key !== key) {
     cached = { key: '', simulator: null };
     cached = { key, simulator: S.createSimulator(options(input)) };
@@ -23,19 +39,63 @@ function simulatorFor(input) {
 }
 
 export const ops = {
-  /** What the schema says: variables, their codes and what kind each is, rules. */
+  /**
+   * Sort the JSON files of a folder: which are schema files, which hold a specification, and what
+   * was passed over (toy data, project state…) with the reason. Nothing here fails on a file.
+   */
+  sort(input) {
+    const sorted = S.readSchemaPackage(input.files);
+    return {
+      schemas: sorted.documents.map((document) => document.uri),
+      specs: sorted.specs.map((spec) => spec.uri),
+      ignored: sorted.ignored,
+    };
+  },
+
+  /**
+   * What the schema says: variables, their codes and what kind each is, rules. With it, the tables
+   * the files describe (`roots`) and how the one described came to be it (`how`): picked on the
+   * page, named by the specification (`asked`: it names one; `named`: the table that is; `fits`:
+   * how many documents the name fits when it fits several), the largest of several (`auto`), or
+   * the only one. `tried` is the table that was read, where one was chosen for the reading. A
+   * table that cannot be read comes back as a `problem`, so that another can still be chosen.
+   */
   describe(input) {
     const spec = {};
     if (input.spec && typeof input.spec === 'object') {
       if (input.spec.kinds !== undefined) spec.kinds = input.spec.kinds;
-      if (input.spec.root !== undefined) spec.root = input.spec.root;
+      // Only text names a table; anything else under "root" is for the specification's own report.
+      if (typeof input.spec.root === 'string') spec.root = input.spec.root;
     }
-    return S.describe({ schemas: input.schemas, spec });
+    const set = new S.SchemaSet(input.schemas);
+    const roots = set.findRoots();
+    const picked = typeof input.root === 'string' && input.root !== '';
+    const asked = spec.root !== undefined;
+    const how = picked ? 'picked' : asked ? 'spec' : roots.length > 1 ? 'auto' : 'only';
+    const root = tableOf({ root: input.root, spec }, set);
+    // The table the specification names, to say so when another one was picked on the page.
+    let named;
+    let fits = 0;
+    if (asked) {
+      try {
+        named = set.selectRoot(spec.root).candidate.uri;
+      } catch (error) {
+        // A "root" that names nothing, or several documents at once, is said beside the list of tables.
+        const matches = error?.details?.matches;
+        if (Array.isArray(matches)) fits = matches.length;
+      }
+    }
+    const about = { roots, how, named, asked, fits, tried: root };
+    try {
+      return { description: S.describe(root === undefined ? { schemas: set, spec } : { schemas: set, spec, root }), ...about };
+    } catch (error) {
+      return { description: null, problem: plainError(error), ...about };
+    }
   },
 
   /** A specification that spells out every default. */
   template(input) {
-    return S.specTemplate({ schemas: input.schemas, records: input.records ?? 1000 });
+    return S.specTemplate({ ...options({ schemas: input.schemas, root: input.root }), records: input.records ?? 1000 });
   },
 
   /** Problems that can be seen without simulating anything. */

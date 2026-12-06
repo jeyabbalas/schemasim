@@ -6,12 +6,12 @@
  * one after the other in this thread; the files must be the same either way.
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { FORMATS, SchemaSimError, Simulator, fileExtension, simulate, type Format, type JsonObject, type SchemaDocument, type SimulationSpec, type WriterOptions } from '../../src/index.js';
-import { loadSchemas, loadSpec, looksLikeSchema, partPaths, simulateToFile, simulateToParts, type FileResult } from '../../src/node.js';
+import { FORMATS, SchemaSimError, Simulator, describe as describeSchema, fileExtension, simulate, type Format, type JsonObject, type SchemaDocument, type SimulationSpec, type WriterOptions } from '../../src/index.js';
+import { loadSchemaPackage, loadSchemas, loadSpec, looksLikeSchema, partPaths, simulateToFile, simulateToParts, type FileResult } from '../../src/node.js';
 import {
   COHORT_SCHEMA,
   COHORT_SPEC,
@@ -32,7 +32,9 @@ import {
   readTable,
   rejectionOf,
   temporaryDirectory,
+  thrownBy,
 } from './helpers.js';
+import { MARLOW_BASE, MARLOW_SPEC, marlowSchemas, schemifyOutput, writeOutput } from './schemify-output.js';
 
 const DRAFT = 'https://json-schema.org/draft/2020-12/schema';
 const dir = temporaryDirectory();
@@ -231,6 +233,349 @@ describe('loadSchemas()', () => {
     const dataOnly = fresh('data-only');
     put(join(dataOnly, 'rows.json'), [{ a: 1 }]);
     expect((await failure(() => loadSchemas(dataOnly))).code).toBe('schema');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// A whole folder, as schemify hands it over
+// ---------------------------------------------------------------------------------------------
+
+describe('loadSchemaPackage(): a whole folder, whatever else it holds', () => {
+  /** The schema files of the made-up study alone, as a browser would hand them over. */
+  const alone = (tables: Parameters<typeof marlowSchemas>[0] = ['baseline']): SchemaDocument[] => Object.entries(marlowSchemas(tables)).map(([uri, schema]) => ({ uri, schema }));
+  const under = (root: string, paths: string[]): string[] => paths.map((path) => href(join(root, ...path.split('/')))).sort();
+
+  for (const layout of ['package', 'workspace'] as const) {
+    it(`reads the schema files out of a whole ${layout === 'package' ? 'schema package (schemify 1.x)' : 'workspace (schemify 2.x)'} and passes over the rest`, async () => {
+      const { files, schemas } = schemifyOutput(layout, { spec: true });
+      const root = writeOutput(fresh(layout), files);
+      // What was installed or built is never entered: a second copy of a table there would be a second table.
+      put(join(root, 'node_modules', 'some-package', 'table.schema.json'), tableSchema('https://example.org/elsewhere/a.schema.json', { x: { type: 'integer', minimum: 0, maximum: 9 } }));
+      put(join(root, 'dist', 'baseline.schema.json'), files[`${schemas}baseline/baseline.schema.json`]);
+      put(join(root, 'build', 'baseline.schema.json'), files[`${schemas}baseline/baseline.schema.json`]);
+
+      const loaded = await loadSchemaPackage(root);
+      const expected = under(root, Object.keys(marlowSchemas()).map((path) => `${schemas}${path}`));
+      expect(loaded.documents.map((document) => document.uri)).toEqual(expected);
+      expect(await loadSchemas(root)).toEqual(loaded.documents);
+
+      // One table, and the same records as from the schema files alone.
+      expect(loaded.roots).toHaveLength(1);
+      expect(loaded.roots[0]).toMatchObject({ kind: 'table', name: 'baseline.schema.json', title: 'Marlow Vale — Baseline', variables: 5, id: `${MARLOW_BASE}/baseline/baseline.schema.json` });
+      const records = simulate({ schemas: loaded.documents, records: 50, seed: 5 });
+      expect(records).toEqual(simulate({ schemas: alone(), records: 50, seed: 5 }));
+      const verdict = ajvValidator(
+        loaded.documents.map((document) => document.schema),
+        `${MARLOW_BASE}/baseline/baseline.schema.json`,
+      )(records);
+      expect(verdict).toEqual({ valid: true, errors: '' });
+
+      // Every other JSON file below the folder is accounted for; hidden folders are not looked into.
+      const json = Object.keys(files).filter((path) => path.endsWith('.json') && !path.split('/').some((segment) => segment.startsWith('.')));
+      expect([...loaded.documents, ...loaded.ignored].map((entry) => entry.uri).sort()).toEqual(under(root, json));
+      expect(loaded.ignored.every((entry) => entry.wanted === undefined)).toBe(true);
+      expect(loaded.specs).toEqual([{ uri: href(join(root, 'marlow-vale.spec.json')), spec: MARLOW_SPEC }]);
+      expect(simulate({ schemas: loaded.documents, spec: await loadSpec(join(root, 'marlow-vale.spec.json')) })).toHaveLength(40);
+    });
+  }
+
+  it('gives the same table from the folder, from the folder of its schemas, from the folder of the table and from the index file', async () => {
+    const { files } = schemifyOutput('workspace');
+    const root = writeOutput(fresh('depths'), files);
+    const expected = simulate({ schemas: alone(), records: 30, seed: 9 });
+    for (const path of ['', 'package', 'package/schemas', 'package/schemas/baseline', 'package/schemas/baseline/baseline.schema.json']) {
+      const loaded = await loadSchemaPackage(join(root, ...path.split('/')));
+      expect(loaded.roots.map((candidate) => candidate.name), path).toEqual(['baseline.schema.json']);
+      expect(loaded.documents.map((document) => document.uri).sort(), path).toEqual(under(root, Object.keys(marlowSchemas()).map((file) => `package/schemas/${file}`)));
+      expect(simulate({ schemas: loaded.documents, records: 30, seed: 9 }), path).toEqual(expected);
+    }
+    // The folder of the table does not hold the shared definitions: they were found where its references point.
+    const table = await loadSchemas(join(root, 'package', 'schemas', 'baseline'));
+    expect(table[table.length - 1]!.uri).toBe(href(join(root, 'package', 'schemas', 'common', 'defs.json')));
+  });
+
+  it('lists the tables of a folder that describes several, and each simulates by its name', async () => {
+    const { files } = schemifyOutput('package', { tables: ['baseline', 'visits'] });
+    const root = writeOutput(fresh('two-tables'), files);
+    const loaded = await loadSchemaPackage(root);
+    expect(loaded.roots.map((candidate) => [candidate.name, candidate.title, candidate.variables])).toEqual([
+      ['baseline.schema.json', 'Marlow Vale — Baseline', 5],
+      ['visits.schema.json', 'Marlow Vale — Clinic visits', 4],
+    ]);
+    const undecided = thrownBy(() => simulate({ schemas: loaded.documents, records: 5 })) as SchemaSimError;
+    expect(undecided).toBeInstanceOf(SchemaSimError);
+    expect(undecided.code).toBe('schema');
+    expect(undecided.message).toMatch(/describe 2 tables/);
+    for (const candidate of loaded.roots) {
+      const table = candidate.name.replace('.schema.json', '');
+      const expected = simulate({ schemas: alone([table as 'baseline' | 'visits']), records: 25, seed: 6 });
+      expect(simulate({ schemas: loaded.documents, root: candidate.name, records: 25, seed: 6 })).toEqual(expected);
+      // Its index schema file names the table too: the other table is then none of its business.
+      const named = await loadSchemaPackage(join(root, table, candidate.name));
+      expect(named.roots.map((other) => other.name)).toEqual([candidate.name]);
+      expect(named.documents[0]!.uri).toBe(href(join(root, table, candidate.name)));
+      expect(simulate({ schemas: named.documents, records: 25, seed: 6 })).toEqual(expected);
+    }
+  });
+
+  it('finds by $id the files that a folder refers to by address, near by', async () => {
+    const root = fresh('addresses');
+    const index = put(
+      join(root, 'study', 'tables', 'table.schema.json'),
+      tableSchema('https://example.org/schemasim-near/tables/table.schema.json', {
+        id: { type: 'string', pattern: '^N[0-9]{3}$' },
+        answer: { $ref: 'https://example.org/schemasim-near/shared/codes.json#/$defs/yes_no' },
+      }),
+    );
+    const codes = put(join(root, 'study', 'shared', 'codes.json'), {
+      $schema: DRAFT,
+      $id: 'https://example.org/schemasim-near/shared/codes.json',
+      $defs: { yes_no: { oneOf: [{ const: 0, title: 'No' }, { const: 1, title: 'Yes' }] } },
+    });
+    put(join(root, 'study', 'other', 'other.schema.json'), tableSchema('https://example.org/schemasim-near/other/other.schema.json', { x: { type: 'integer', minimum: 0, maximum: 9 } }));
+    const loaded = await loadSchemas(join(root, 'study', 'tables'));
+    expect(loaded.map((document) => document.uri)).toEqual([href(index), href(codes)]);
+    expect(new Set(simulate({ schemas: loaded, records: 40, seed: 1 }).map((record) => record.answer))).toEqual(new Set([0, 1]));
+  });
+
+  it('does not read data in: a list is known by its first character', async () => {
+    const { files } = schemifyOutput('package');
+    const root = writeOutput(fresh('lists'), files);
+    // Were this file parsed, it would be reported as broken.
+    const rows = put(join(root, 'examples', 'export.json'), '\n  [ {"participant_id": "MV-00001", this is where a large export was cut off');
+    const loaded = await loadSchemaPackage(root);
+    expect(loaded.ignored.find((entry) => entry.uri === href(rows))).toMatchObject({ reason: 'data' });
+    expect(loaded.roots).toHaveLength(1);
+  });
+
+  it('passes over a broken JSON file that nothing wants, and fails on one that is a schema', async () => {
+    const { files } = schemifyOutput('package');
+    const root = writeOutput(fresh('broken-beside'), files);
+    const notes = put(join(root, 'notes', 'draft.json'), '{ "half": ');
+    const loaded = await loadSchemaPackage(root);
+    expect(loaded.ignored.find((entry) => entry.uri === href(notes))).toMatchObject({ reason: 'invalid' });
+    expect(simulate({ schemas: loaded.documents, records: 5, seed: 1 })).toHaveLength(5);
+
+    // A file that a schema refers to.
+    const referred = writeOutput(fresh('broken-referred'), files);
+    const smoking = put(join(referred, 'baseline', 'categories', 'smoking.json'), '{ "$schema": ');
+    const first = await failure(() => loadSchemaPackage(referred));
+    expect(first.code).toBe('schema');
+    expect(first.message).toContain(smoking);
+    expect(first.message).toMatch(/not valid JSON/);
+
+    // A file whose name says it is a schema, although nothing refers to it.
+    const named = writeOutput(fresh('broken-named'), files);
+    const extra = put(join(named, 'later', 'later.schema.json'), '{ "type": "array", ');
+    const second = await failure(() => loadSchemaPackage(named));
+    expect(second.code).toBe('schema');
+    expect(second.message).toContain(extra);
+  });
+
+  it('says what the JSON files of a folder are when none of them is a schema', async () => {
+    const root = fresh('no-schema');
+    put(join(root, 'examples', 'toy_valid.json'), [{ a: 1 }]);
+    put(join(root, 'state', 'project.json'), { type: 'study', tables: [] });
+    const error = await failure(() => loadSchemaPackage(root));
+    expect(error.code).toBe('schema');
+    expect(error.message).toContain(`No JSON Schema files found in ${root}.`);
+    expect(error.message).toContain('2 JSON files');
+    expect(error.message).toContain(join(root, 'examples', 'toy_valid.json'));
+    expect(error.message).toMatch(/holds a list \(data\)/);
+  });
+});
+
+describe('loadSchemaPackage(): what a reference asks for', () => {
+  const yesNo = { oneOf: [{ const: 0, title: 'No' }, { const: 1, title: 'Yes' }] };
+  const table = (id: string, ref: string): Record<string, unknown> => tableSchema(id, { id: { type: 'string', pattern: '^N[0-9]{3}$' }, answer: { $ref: ref } });
+  const answers = (schemas: SchemaDocument[], root?: string): unknown[] => [...new Set(simulate({ schemas, ...(root ? { root } : {}), records: 60, seed: 1 }).map((record) => record.answer))].sort();
+
+  it('finds by its $id a file that reads like nothing, in the folder and around a schema file that was named', async () => {
+    // A code of its own file: an address, a label and a value, and no keyword that tells it from other JSON.
+    const root = fresh('plain-by-id');
+    const index = put(join(root, 'study', 'tables', 'table.schema.json'), table('https://example.org/schemasim-plain/tables/table.schema.json', 'https://example.org/schemasim-plain/codes/yes'));
+    const code = put(join(root, 'study', 'lists', 'affirmative.json'), { $id: 'https://example.org/schemasim-plain/codes/yes', title: 'Yes', const: 1 });
+    put(join(root, 'study', 'lists', 'other.json'), { $id: 'https://example.org/schemasim-plain/codes/no', title: 'No', const: 0 });
+    for (const path of [join(root, 'study'), join(root, 'study', 'tables'), index]) {
+      const loaded = await loadSchemaPackage(path);
+      expect(loaded.documents.map((document) => document.uri).sort(), path).toEqual([href(code), href(index)].sort());
+      expect(answers(loaded.documents), path).toEqual([1]);
+      // What was taken after all is not reported as left out.
+      expect(loaded.ignored.map((entry) => entry.uri), path).not.toContain(href(code));
+    }
+    expect((await loadSchemaPackage(join(root, 'study'))).ignored.map((entry) => entry.uri)).toEqual([href(join(root, 'study', 'lists', 'other.json'))]);
+  });
+
+  it('takes a file that is nothing but "true" when a schema refers to it', async () => {
+    const root = fresh('boolean');
+    const index = put(join(root, 'table.schema.json'), table('https://example.org/schemasim-bool/table.schema.json', 'parts/anything.json'));
+    const anything = put(join(root, 'parts', 'anything.json'), 'true');
+    const flag = put(join(root, 'parts', 'flag.json'), 'true');
+    const loaded = await loadSchemaPackage(root);
+    expect(loaded.documents.map((document) => document.uri).sort()).toEqual([href(anything), href(index)].sort());
+    expect(loaded.ignored.map((entry) => entry.uri)).toEqual([href(flag)]);
+    expect(simulate({ schemas: loaded.documents, records: 3, seed: 1 })).toHaveLength(3);
+  });
+
+  it('of two files near by that declare the address, takes the one whose place fits it, then the nearest', async () => {
+    const root = fresh('two-near');
+    const id = 'https://example.org/schemasim-near2/shared/codes.json';
+    put(join(root, 'study', 'tables', 'table.schema.json'), table('https://example.org/schemasim-near2/tables/table.schema.json', `${id}#/$defs/yes_no`));
+    const codes = (values: unknown[]): unknown => ({ $schema: DRAFT, $id: id, $defs: { yes_no: { enum: values } } });
+    // An older copy lies deeper, and comes first by its name.
+    put(join(root, 'study', 'archive', 'shared', 'codes.json'), codes(['old']));
+    const current = put(join(root, 'study', 'shared', 'codes.json'), codes(['new']));
+    const loaded = await loadSchemas(join(root, 'study', 'tables'));
+    expect(loaded.map((document) => document.uri)).toContain(href(current));
+    expect(loaded).toHaveLength(2);
+    expect(answers(loaded)).toEqual(['new']);
+
+    // The place that fits the address wins over the one that is merely nearer.
+    const other = fresh('two-near-fit');
+    put(join(other, 'study', 'tables', 'table.schema.json'), table('https://example.org/schemasim-near2/tables/table.schema.json', `${id}#/$defs/yes_no`));
+    put(join(other, 'study', 'codes.json'), codes(['misplaced']));
+    put(join(other, 'study', 'kept', 'shared', 'codes.json'), codes(['in place']));
+    expect(answers(await loadSchemas(join(other, 'study', 'tables', 'table.schema.json')))).toEqual(['in place']);
+  });
+
+  it('looks near by for the file that is named, though a file in the folder has a name that fits', async () => {
+    const root = fresh('fitting-name');
+    const id = 'https://example.org/schemasim-fit/common/defs.json';
+    put(join(root, 'study', 'baseline', 'baseline.schema.json'), table('https://example.org/schemasim-fit/baseline/baseline.schema.json', `${id}#/$defs/yes_no`));
+    // In the folder that is named: a file of the same name, with a definition of the same name.
+    put(join(root, 'study', 'baseline', 'local', 'defs.json'), { $schema: DRAFT, $id: 'https://example.org/schemasim-fit/baseline/local/defs.json', $defs: { yes_no: { enum: ['wrong'] } } });
+    const defs = put(join(root, 'study', 'common', 'defs.json'), { $schema: DRAFT, $id: id, $defs: { yes_no: { enum: ['right'] } } });
+    const loaded = await loadSchemas(join(root, 'study', 'baseline'));
+    expect(loaded.map((document) => document.uri)).toContain(href(defs));
+    expect(answers(loaded, 'baseline.schema.json')).toEqual(['right']);
+    expect(describeSchema({ schemas: loaded, root: 'baseline.schema.json' }).warnings).toEqual([]);
+    // Without the file near by, the name that fits is all there is to go by, and that is said.
+    // (Deep enough that the search, which goes two folders up, does not reach the folder above.)
+    const alone = join(fresh('fitting-name-alone'), 'kept', 'apart');
+    put(join(alone, 'baseline', 'baseline.schema.json'), table('https://example.org/schemasim-fit/baseline/baseline.schema.json', `${id}#/$defs/yes_no`));
+    put(join(alone, 'baseline', 'local', 'defs.json'), { $schema: DRAFT, $id: 'https://example.org/schemasim-fit/baseline/local/defs.json', $defs: { yes_no: { enum: ['wrong'] } } });
+    const fitted = await loadSchemas(join(alone, 'baseline'));
+    expect(answers(fitted, 'baseline.schema.json')).toEqual(['wrong']);
+    expect(describeSchema({ schemas: fitted, root: 'baseline.schema.json' }).warnings.join(' ')).toMatch(/was matched to .*defs\.json by file name/);
+  });
+
+  it('is not kept from a file near by, by a large folder beside it', async () => {
+    const root = fresh('crowded');
+    const index = put(join(root, 'study', 'tables', 'table.schema.json'), table('https://example.org/schemasim-crowd/tables/table.schema.json', 'https://example.org/schemasim-crowd/shared/codes.json#/$defs/yes_no'));
+    const codes = put(join(root, 'study', 'shared', 'codes.json'), { $schema: DRAFT, $id: 'https://example.org/schemasim-crowd/shared/codes.json', $defs: { yes_no: yesNo } });
+    // An export in many files, and many folders of them, earlier in the alphabet than "shared".
+    for (let folder = 0; folder < 40; folder++) {
+      mkdirSync(join(root, 'study', 'data', `batch-${folder}`), { recursive: true });
+      for (let file = 0; file < 25; file++) writeFileSync(join(root, 'study', 'data', `batch-${folder}`, `part-${file}.csv`), 'a,b\n1,2\n');
+    }
+    const loaded = await loadSchemas(index);
+    expect(loaded.map((document) => document.uri)).toEqual([href(index), href(codes)]);
+    expect(answers(loaded)).toEqual([0, 1]);
+  });
+
+  it('gives a schema file that was named the one file near by whose path ends like its reference, and says so', async () => {
+    // The $id of the index says "baseline/", the folder is called "tables"; the category has no $id.
+    const root = fresh('by-ending');
+    const index = put(join(root, 'pkg', 'tables', 'baseline.schema.json'), {
+      $schema: DRAFT,
+      $id: 'https://example.org/schemasim-ending/baseline/baseline.schema.json',
+      type: 'array',
+      items: { type: 'object', allOf: [{ $ref: 'categories/diet.json' }], unevaluatedProperties: false },
+    });
+    const diet = put(join(root, 'pkg', 'categories', 'diet.json'), { type: 'object', properties: { fruit: { type: 'integer', minimum: 0, maximum: 9 } }, required: ['fruit'] });
+    put(join(root, 'pkg', 'categories', 'sleep.json'), { type: 'object', properties: { hours: { type: 'integer', minimum: 0, maximum: 24 } } });
+    const loaded = await loadSchemas(index);
+    expect(loaded.map((document) => document.uri)).toEqual([href(index), href(diet)]);
+    expect(Object.keys(simulate({ schemas: loaded, records: 1, seed: 1 })[0]!)).toEqual(['fruit']);
+    expect(describeSchema({ schemas: loaded }).warnings.join(' ')).toMatch(/\$ref "categories\/diet\.json" was matched to .*diet\.json by file name/);
+    // The folder of the package gives the same table.
+    expect(Object.keys(simulate({ schemas: await loadSchemas(join(root, 'pkg')), records: 1, seed: 1 })[0]!)).toEqual(['fruit']);
+  });
+
+  it('is not led astray by a folder whose name an address could not carry', async () => {
+    const id = 'https://example.org/schemasim-odd/shared/codes.json';
+    const codes = (values: unknown[]): unknown => ({ $schema: DRAFT, $id: id, $defs: { yes_no: { enum: values } } });
+    for (const name of ['wave 2', 'wave #2', 'really?', '100%']) {
+      // By its $id: of two files near by that declare the address, the one whose place fits it.
+      const root = join(fresh('odd-names'), name);
+      const table2 = put(join(root, 'study', 'tables', 'table.schema.json'), table('https://example.org/schemasim-odd/tables/table.schema.json', `${id}#/$defs/yes_no`));
+      put(join(root, 'study', 'codes.json'), codes(['misplaced']));
+      put(join(root, 'study', 'kept', 'shared', 'codes.json'), codes(['in place']));
+      expect(answers(await loadSchemas(table2)), name).toEqual(['in place']);
+
+      // By the end of its path, the last resort for a schema file that was named.
+      const index = put(join(root, 'pkg', 'tables', 'baseline.schema.json'), {
+        $schema: DRAFT,
+        $id: 'https://example.org/schemasim-odd/baseline/baseline.schema.json',
+        type: 'array',
+        items: { type: 'object', allOf: [{ $ref: 'categories/diet.json' }], unevaluatedProperties: false },
+      });
+      const diet = put(join(root, 'pkg', 'categories', 'diet.json'), { type: 'object', properties: { fruit: { type: 'integer', minimum: 0, maximum: 9 } }, required: ['fruit'] });
+      put(join(root, 'pkg', 'drafts', 'diet.json'), { type: 'object', properties: { draft: { type: 'integer', minimum: 0, maximum: 9 } }, required: ['draft'] });
+      const loaded = await loadSchemas(index);
+      expect(loaded.map((document) => document.uri), name).toEqual([href(index), href(diet)]);
+      expect(Object.keys(simulate({ schemas: loaded, records: 1, seed: 1 })[0]!), name).toEqual(['fruit']);
+    }
+  });
+
+  it('does not go looking for a file when it is the place in a file that a reference gets wrong', async () => {
+    const root = fresh('wrong-pointer');
+    const defs = { $schema: DRAFT, $id: 'https://example.org/schemasim-pointer/common/defs.json', $defs: { status: yesNo } };
+    const intake = (pointer: string): Record<string, unknown> => table('https://example.org/schemasim-pointer/intake/intake.schema.json', `../common/defs.json#/$defs/${pointer}`);
+    // Two complete versions lie beside the one that is named, in which "status" is misspelt.
+    for (const version of ['v1', 'v2']) {
+      put(join(root, version, 'intake', 'intake.schema.json'), intake('status'));
+      put(join(root, version, 'common', 'defs.json'), defs);
+    }
+    const index = put(join(root, 'v3', 'intake', 'intake.schema.json'), intake('state'));
+    const own = put(join(root, 'v3', 'common', 'defs.json'), defs);
+    // An unfinished file of the same name has nothing to do with it.
+    const draft = put(join(root, 'v3', 'drafts', 'defs.json'), '{ "$defs": { "state": ');
+    for (const path of [join(root, 'v3'), index]) {
+      const loaded = await loadSchemaPackage(path);
+      expect(loaded.documents.map((document) => document.uri).sort(), path).toEqual([href(own), href(index)].sort());
+      // The mistake is named where it is: in the file that is there.
+      expect(() => simulate({ schemas: loaded.documents, records: 1 }), path).toThrow('Cannot resolve $ref "../common/defs.json#/$defs/state" (from intake/intake.schema.json): common/defs.json has nothing at "/$defs/state".');
+    }
+    expect((await loadSchemaPackage(join(root, 'v3'))).ignored).toEqual([{ uri: href(draft), reason: 'invalid', message: expect.stringMatching(/^not valid JSON/) }]);
+  });
+
+  it('puts a schema file that was named first among the tables, whatever its references bring along', async () => {
+    const root = fresh('named-first');
+    const person = put(join(root, 'person.schema.json'), tableSchema('https://example.org/schemasim-first/person.schema.json', { id: { type: 'integer', minimum: 1, maximum: 9 }, visits: { $ref: 'visits.schema.json' } }));
+    const visits = put(join(root, 'visits.schema.json'), tableSchema('https://example.org/schemasim-first/visits.schema.json', { n: { type: 'integer', minimum: 1, maximum: 9 }, of: { $ref: 'person.schema.json#/items/properties/id' } }));
+    const defs = put(join(root, 'defs.json'), { $schema: DRAFT, $id: 'https://example.org/schemasim-first/defs.json', $defs: { id: { $ref: 'person.schema.json#/items/properties/id' } } });
+    expect((await loadSchemaPackage(root)).roots.map((candidate) => candidate.name)).toEqual(['person.schema.json']);
+    expect((await loadSchemaPackage(person)).roots.map((candidate) => candidate.name)).toEqual(['person.schema.json']);
+    // The visits are embedded in the persons, and are the table that was asked for all the same.
+    const named = await loadSchemaPackage(visits);
+    expect(named.roots.map((candidate) => [candidate.uri, candidate.kind])).toEqual([[href(visits), 'table'], [href(person), 'table']]);
+    // A file of definitions describes no table: the tables are those of the files it brings along.
+    expect((await loadSchemaPackage(defs)).roots.map((candidate) => candidate.uri)).toEqual([href(person)]);
+  });
+
+  it('fails on a schema file that cannot be read, as a file that cannot be read', async (context) => {
+    const root = fresh('locked');
+    put(join(root, 'table.schema.json'), table('https://example.org/schemasim-locked/table.schema.json', '#/$defs/yes_no'));
+    const locked = put(join(root, 'later', 'later.schema.json'), tableSchema('https://example.org/schemasim-locked/later.schema.json', { x: { type: 'integer' } }));
+    chmodSync(locked, 0o000);
+    try {
+      let readable = true;
+      try {
+        accessSync(locked, constants.R_OK);
+      } catch {
+        readable = false;
+      }
+      // Where permissions do not bind (an administrator, some file systems) there is nothing to see.
+      if (readable) return context.skip();
+      const error = await failure(() => loadSchemaPackage(root));
+      expect(error.code).toBe('io');
+      expect(error.message).toMatch(/^Cannot read /);
+      expect(error.message).toContain(locked);
+      expect(error.message).not.toMatch(/ is cannot| is not read/);
+    } finally {
+      chmodSync(locked, 0o644);
+    }
   });
 });
 

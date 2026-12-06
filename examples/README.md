@@ -24,6 +24,8 @@ schemasim simulate juniper-ridge/schemas -s juniper-ridge/juniper-ridge.spec.jso
 
 All three are in the [browser demo](https://jeyabbalas.github.io/schemasim/) as well, and the [guide](../docs/guide.md) takes its snippets from them.
 
+To see how a folder of your own loads there, choose "Your own schema" and drop the `juniper-ridge` folder of a clone on the page. Its eleven schema files are read and its specification is put into step 2.
+
 ## Smoking survey
 
 One row per respondent. The questionnaire routes like this:

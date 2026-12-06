@@ -68,6 +68,11 @@ jobs:
           schemasim simulate examples/cohort-followup/cohort-followup.schema.json -s examples/cohort-followup/cohort-followup.spec.json -n 20000 -o "$RUNNER_TEMP/cohort.parquet"
           schemasim simulate examples/juniper-ridge/schemas -s examples/juniper-ridge/juniper-ridge.spec.json -n 2000 -o "$RUNNER_TEMP/juniper.csv"
           test -s "$RUNNER_TEMP/cohort.parquet" && test -s "$RUNNER_TEMP/juniper.csv"
+          # A whole folder, with more in it than schemas; and a folder of several tables, one of them named.
+          schemasim simulate examples/juniper-ridge -n 500 -o "$RUNNER_TEMP/whole.csv"
+          schemasim simulate examples --root smoking-survey.schema.json -n 500 -o "$RUNNER_TEMP/named.csv"
+          test -s "$RUNNER_TEMP/whole.csv" && test -s "$RUNNER_TEMP/named.csv"
+          if schemasim describe examples > /dev/null 2>&1; then echo "a folder of three tables was described without a table named"; exit 1; fi
       - name: Library
         working-directory: ${{ runner.temp }}
         run: |

@@ -27,6 +27,7 @@ import {
   type SimulationSpec,
   type SimulatorOptions,
   type VariableReport,
+  SchemaSet,
 } from '../../src/index.js';
 import { COHORT_SCHEMA, COHORT_SPEC, REPOSITORY, VISITS_SCHEMA, VISITS_SPEC, ajvValidator, documents, juniperSchemas, juniperSpec, juniperValidator, thrownBy, withinTime } from './helpers.js';
 
@@ -234,6 +235,10 @@ describe('check() on a faulty specification', () => {
     // A seed or a root given as an option is held to the same.
     expect(errorsOf(check({ schemas: cohort(), seed: {} as never, records: 20 })).map((issue) => issue.code)).toEqual(['bad-seed']);
     expect(errorsOf(check({ schemas: cohort(), root: 5 as never, records: 20 })).map((issue) => issue.code)).toEqual(['bad-root']);
+    // The option decides which table; a "root" that is written down wrongly in the specification is a mistake all the same.
+    const index = new SchemaSet(cohort()).findRoots()[0]!.name;
+    expect(errorsOf(check({ schemas: cohort(), root: index, spec: { root: 5 } as never, records: 20 })).map((issue) => issue.code)).toEqual(['bad-root']);
+    expect(errorsOf(check({ schemas: cohort(), root: index, spec: { root: index }, records: 20 }))).toEqual([]);
     // With the rest of the specification still read: both mistakes are listed.
     expect(errorsOf(checked({ seed: {}, variables: { agee: { mean: 50, sd: 5 } } })).map((issue) => issue.code).sort()).toEqual(['bad-seed', 'unknown-variable']);
   });

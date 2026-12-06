@@ -22,7 +22,7 @@ export interface SimulatorOptions {
   schemas: readonly SchemaDocument[] | SchemaSet;
   /** What is known about the data beyond the schema. */
   spec?: SimulationSpec;
-  /** Which index schema to simulate when the set has several: a file name, `$id` or title. */
+  /** Which table to simulate when the schemas describe several: the file name of its index schema, the end of its path, its `$id` or its title. */
   root?: string;
   /** Seed of the random numbers (overrides the specification's). The same seed gives the same data. */
   seed?: number | string;
@@ -162,7 +162,10 @@ export class Simulator {
     const compileOptions: { root?: string; assertFormats?: boolean } = {};
     const root: unknown = options.root ?? spec.root;
     if (typeof root === 'string') compileOptions.root = root;
-    else if (root !== undefined) issues.error('root', 'bad-root', 'root is text: the file name, $id or title of the index schema to simulate.');
+    // The specification's own "root" is held to this too when the option decides: it is written down wrongly all the same.
+    if ((root !== undefined && typeof root !== 'string') || (spec.root !== undefined && typeof spec.root !== 'string')) {
+      issues.error('root', 'bad-root', 'root is text: the file name, the end of the path, the $id or the title of the index schema of the table to simulate.');
+    }
     if (options.assertFormats) compileOptions.assertFormats = true;
     // A fresh model per simulator: the specification may reclassify its codes.
     this.model = guarded('schema', 'The schema could not be read', () => compileModel(set, compileOptions));

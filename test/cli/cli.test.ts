@@ -31,6 +31,7 @@ import {
 import { Simulator } from '../../src/index.js';
 import { loadSchemas, partPaths, runCli } from '../../src/node.js';
 import { COHORT_SCHEMA, COHORT_SPEC, JUNIPER_INDEX_FILE, JUNIPER_SCHEMAS, JUNIPER_SPEC_FILE, limited, parquetKeyValues, readTable, temporaryDirectory } from '../api/helpers.js';
+import { MARLOW_SPEC, marlowSchemas, schemifyOutput, writeOutput } from '../api/schemify-output.js';
 import { cli, documentedOptions, put, type Streams } from './helpers.js';
 
 const dir = temporaryDirectory();
@@ -893,5 +894,238 @@ describe('schemasim describe', () => {
     expect(fromIndex.stdout).toBe(fromDirectory.stdout);
     expect(fromDirectory.stdout).toMatch(/60 variables/);
     expect(fromDirectory.stdout).toMatch(/45 rules/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// A whole folder, as schemify hands it over
+// ---------------------------------------------------------------------------------------------
+
+describe('schemasim <command> <a whole folder>', () => {
+  // "The directory may hold anything else too, as the whole output of schemify does: toy data,
+  //  web pages and tools are passed over."
+  /** The schema files of the made-up study alone. */
+  const alone = (tables: Parameters<typeof marlowSchemas>[0] = ['baseline']): SchemaDocument[] => Object.entries(marlowSchemas(tables)).map(([uri, schema]) => ({ uri, schema }));
+
+  for (const layout of ['package', 'workspace'] as const) {
+    it(`every command takes the whole ${layout === 'package' ? 'schema package (schemify 1.x)' : 'workspace (schemify 2.x)'}`, async () => {
+      const folder = writeOutput(join(fresh('study'), '..', 'marlow'), schemifyOutput(layout, { spec: true }).files);
+      const spec = join(folder, 'marlow-vale.spec.json');
+
+      const described = await cli('describe', folder);
+      expect(described.stderr).toBe('');
+      expect(described.status).toBe(0);
+      expect(described.stdout).toMatch(/^Marlow Vale — Baseline\n/);
+      expect(described.stdout).toMatch(/5 variables, 2 rules/);
+
+      const simulated = await cli('simulate', folder, '-n', '25', '--seed', '3');
+      expect(simulated.stderr).toBe('');
+      expect(simulated.status).toBe(0);
+      expect(parsed(simulated.stdout)).toEqual(simulate({ schemas: alone(), records: 25, seed: 3 }));
+
+      const specified = await cli('simulate', folder, '--spec', spec);
+      expect(specified.status).toBe(0);
+      expect(parsed(specified.stdout)).toEqual(simulate({ schemas: alone(), spec: MARLOW_SPEC as SimulationSpec }));
+      expect(parsed(specified.stdout)).toHaveLength(40);
+
+      const checked = await cli('check', folder, '--spec', spec, '-n', '300');
+      expect(checked.status).toBe(0);
+      expect(checked.stdout).toContain('Marlow Vale — Baseline');
+
+      const started = await cli('init', folder);
+      expect(started.status).toBe(0);
+      const template = JSON.parse(started.stdout) as SimulationSpec;
+      // The variables a specification can say something about: the identifier is not one of them.
+      expect(Object.keys(template.variables!)).toEqual(['age', 'sex', 'ever_smoked', 'cigarettes_per_day']);
+      // One table: the specification need not say which.
+      expect(template.root).toBeUndefined();
+    });
+  }
+
+  it('says which tables a folder describes, and takes the one named with --root or by its index schema file', async () => {
+    const folder = writeOutput(join(fresh('study'), '..', 'marlow'), schemifyOutput('workspace', { tables: ['baseline', 'visits'] }).files);
+    const visits = simulate({ schemas: alone(['visits']), records: 6, seed: 2 });
+    const baseline = simulate({ schemas: alone(['baseline']), records: 6, seed: 2 });
+
+    for (const command of ['describe', 'simulate', 'check', 'init']) {
+      const undecided = await cli(command, folder);
+      expect(undecided.status, command).toBe(1);
+      // "check" says it in its report, the others on standard error.
+      const said = command === 'check' ? undecided.stdout : undecided.stderr;
+      if (command !== 'check') expect(undecided.stdout, command).toBe('');
+      expect(said, command).toContain('describe 2 tables');
+      expect(said, command).toContain('--root');
+      // Each table by the name to give, with what tells them apart.
+      expect(said, command).toMatch(/^ {2}baseline\.schema\.json {2}Marlow Vale — Baseline, 5 variables$/m);
+      expect(said, command).toMatch(/^ {2}visits\.schema\.json {4}Marlow Vale — Clinic visits, 4 variables$/m);
+      // No path of this computer in the message.
+      expect(said, command).not.toContain(folder);
+    }
+
+    const index = join(folder, 'package', 'schemas', 'visits', 'visits.schema.json');
+    for (const root of ['visits.schema.json', 'visits', 'visits/visits.schema.json', 'schemas/visits/visits.schema.json', 'Marlow Vale — Clinic visits', index]) {
+      const run = await cli('simulate', folder, '-n', '6', '--seed', '2', '--root', root);
+      expect(run.stderr, root).toBe('');
+      expect(run.status, root).toBe(0);
+      expect(parsed(run.stdout), root).toEqual(visits);
+    }
+    expect(parsed((await cli('simulate', folder, '-n', '6', '--seed', '2', '--root', 'baseline.schema.json')).stdout)).toEqual(baseline);
+
+    // The index schema file instead of the folder: the table it describes, and no other.
+    const named = await cli('simulate', index, '-n', '6', '--seed', '2');
+    expect(named.stderr).toBe('');
+    expect(parsed(named.stdout)).toEqual(visits);
+
+    const unknown = await cli('describe', folder, '--root', 'deaths.schema.json');
+    expect(unknown.status).toBe(1);
+    expect(unknown.stderr).toContain('No schema document matches "deaths.schema.json"');
+    expect(unknown.stderr).toContain('visits.schema.json');
+  });
+
+  it('reads --root as a file only when it is one of the schema files: another file of that name is a coincidence', async () => {
+    const folder = writeOutput(join(fresh('study'), '..', 'marlow'), schemifyOutput('package', { tables: ['baseline', 'visits'] }).files);
+    const elsewhere = join(fresh('elsewhere'), '..');
+    // Files that happen to be called like a table, in the directory the command is run from.
+    put(join(elsewhere, 'visits.schema.json'), { note: 'not a schema of that study' });
+    put(join(elsewhere, 'visits'), 'last week');
+    const expected = simulate({ schemas: alone(['visits']), records: 5, seed: 2 });
+    const before = process.cwd();
+    process.chdir(elsewhere);
+    try {
+      for (const root of ['visits.schema.json', 'visits', './visits.schema.json']) {
+        const run = await cli('simulate', folder, '-n', '5', '--seed', '2', '--root', root);
+        expect(run.stderr, root).toBe('');
+        expect(parsed(run.stdout), root).toEqual(expected);
+      }
+      // The output of an earlier run, named like the table it holds, does not get in the way of the next.
+      const first = await cli('simulate', folder, '-n', '5', '--seed', '2', '--root', 'baseline.schema.json', '-o', 'baseline.schema.json');
+      expect(first.status).toBe(0);
+      const second = await cli('simulate', folder, '-n', '5', '--seed', '2', '--root', 'baseline.schema.json', '-o', 'baseline.schema.json');
+      expect(second.stderr).not.toMatch(/No schema document/);
+      expect(second.status).toBe(0);
+    } finally {
+      process.chdir(before);
+    }
+    // The same file by another spelling of its path is still that file.
+    const index = join(folder, 'visits', 'visits.schema.json');
+    const roundabout = join(folder, 'baseline', '..', 'visits', 'visits.schema.json');
+    expect(parsed((await cli('simulate', folder, '-n', '5', '--seed', '2', '--root', roundabout)).stdout)).toEqual(expected);
+    expect(parsed((await cli('simulate', folder, '-n', '5', '--seed', '2', '--root', index)).stdout)).toEqual(expected);
+  });
+
+  it('a schema file that is named decides between tables, and is left alone where there is nothing to decide', async () => {
+    const folder = join(fresh('named'), '..');
+    const columnsOf = (run: { stdout: string }): string[] => Object.keys(parsed(run.stdout)[0]!);
+    // Two tables that refer to each other: neither is the one that nothing refers to.
+    const one = put(join(folder, 'pair', 'one.schema.json'), {
+      $schema: DRAFT,
+      type: 'array',
+      items: { type: 'object', properties: { a: { type: 'integer', minimum: 1, maximum: 9 }, twos: { $ref: 'two.schema.json' } }, required: ['a'], additionalProperties: false },
+    });
+    const two = put(join(folder, 'pair', 'two.schema.json'), {
+      $schema: DRAFT,
+      type: 'array',
+      maxItems: 2,
+      items: { type: 'object', properties: { b: { type: 'integer', minimum: 1, maximum: 9 }, ones: { $ref: 'one.schema.json' } }, required: ['b'], additionalProperties: false },
+    });
+    const undecided = await cli('simulate', join(folder, 'pair'), '-n', '2');
+    expect(undecided.status).toBe(1);
+    expect(undecided.stderr).toContain('describe 2 tables');
+    expect(columnsOf(await cli('simulate', one, '-n', '2'))[0]).toBe('a');
+    expect(columnsOf(await cli('simulate', two, '-n', '2'))[0]).toBe('b');
+
+    // A file that only adds to a table defined elsewhere is that table with what it adds.
+    const base = put(join(folder, 'extended', 'base.schema.json'), {
+      $schema: DRAFT,
+      type: 'array',
+      items: { type: 'object', properties: { n: { type: 'integer', minimum: 1, maximum: 9 } }, required: ['n'], additionalProperties: false },
+    });
+    const extended = put(join(folder, 'extended', 'extended.schema.json'), { $schema: DRAFT, allOf: [{ $ref: 'base.schema.json' }], minItems: 2 });
+    const run = await cli('simulate', extended, '-n', '3');
+    expect(run.stderr).toBe('');
+    expect(run.status).toBe(0);
+    expect(columnsOf(run)).toEqual(['n']);
+    // What it adds holds: two records at least. The table it builds on has no such rule.
+    const short = await cli('simulate', extended, '-n', '1');
+    expect(short.status).toBe(2);
+    expect(short.stderr).toContain('The schema requires at least 2 records; 1 were requested.');
+    expect((await cli('simulate', base, '-n', '1')).status).toBe(0);
+    expect(parsed((await cli('simulate', join(folder, 'extended'), '-n', '2', '--seed', '4')).stdout)).toEqual(parsed((await cli('simulate', extended, '-n', '2', '--seed', '4')).stdout));
+  });
+
+  it('a schema file that is named is the table that is simulated, also when another table embeds it', async () => {
+    const folder = join(fresh('embedded'), '..', 'embedding');
+    // Each person has visits, and a visit borrows the definition of the identifier from the persons' file.
+    put(join(folder, 'person.schema.json'), {
+      $schema: DRAFT,
+      title: 'Persons',
+      type: 'array',
+      items: { type: 'object', properties: { person_id: { $ref: '#/$defs/id' }, visits: { $ref: 'visits.schema.json' } }, required: ['person_id', 'visits'], additionalProperties: false },
+      $defs: { id: { type: 'integer', minimum: 1, maximum: 99 } },
+    });
+    const visits = put(join(folder, 'visits.schema.json'), {
+      $schema: DRAFT,
+      title: 'Visits',
+      type: 'array',
+      maxItems: 3,
+      items: { type: 'object', properties: { person_id: { $ref: 'person.schema.json#/$defs/id' }, bp: { type: 'integer', minimum: 90, maximum: 180 } }, required: ['person_id', 'bp'], additionalProperties: false },
+    });
+    // The folder: the table that nothing embeds.
+    expect(Object.keys(parsed((await cli('simulate', folder, '-n', '1')).stdout)[0]!)).toEqual(['person_id', 'visits']);
+    // The file of the visits: the visits, though reading it brings the persons along.
+    const run = await cli('simulate', visits, '-n', '2');
+    expect(run.stderr).toBe('');
+    expect(Object.keys(parsed(run.stdout)[0]!)).toEqual(['person_id', 'bp']);
+    expect((await cli('describe', visits)).stdout.split('\n')[0]).toBe('Visits');
+    const template = await cli('init', visits);
+    expect((JSON.parse(template.stdout) as SimulationSpec).root).toBe('visits.schema.json');
+    // --root and the specification still have the last word.
+    expect(Object.keys(parsed((await cli('simulate', visits, '-n', '1', '--root', 'person')).stdout)[0]!)).toEqual(['person_id', 'visits']);
+    const spec = put(fresh('persons.spec.json'), { root: 'person.schema.json' });
+    expect(Object.keys(parsed((await cli('simulate', visits, '-n', '1', '--spec', spec)).stdout)[0]!)).toEqual(['person_id', 'visits']);
+  });
+
+  it('simulate says what the schema files left open, as describe and check do', async () => {
+    const folder = join(fresh('open'), '..', 'left-open');
+    // The reference names a file that is not there; a file of that name in another folder is all there is.
+    const index = put(join(folder, 'linnet', 'intake', 'intake.schema.json'), {
+      $schema: DRAFT,
+      type: 'array',
+      items: { type: 'object', properties: { status: { $ref: '../common/defs.json#/$defs/status' } }, required: ['status'], additionalProperties: false },
+    });
+    put(join(folder, 'other', 'common', 'defs.json'), { $schema: DRAFT, $defs: { status: { const: 'borrowed' } } });
+    const note = 'Note: $ref "../common/defs.json#/$defs/status" was matched to other/common/defs.json by file name; its $id or location does not match exactly.\n';
+    const run = await cli('simulate', index, '-n', '1');
+    expect(run.status).toBe(0);
+    expect(parsed(run.stdout)).toEqual([{ status: 'borrowed' }]);
+    expect(run.stderr).toBe(note);
+    const out = fresh('open.csv');
+    expect((await cli('simulate', index, '-n', '1', '-o', out)).stderr.startsWith(note)).toBe(true);
+    expect((await cli('simulate', index, '-n', '1', '--quiet')).stderr).toBe('');
+    expect((await cli('describe', index)).stdout).toContain('was matched to other/common/defs.json by file name');
+  });
+
+  it('init writes the table into the specification, which then finds it in the folder by itself', async () => {
+    const folder = writeOutput(join(fresh('study'), '..', 'marlow'), schemifyOutput('package', { tables: ['baseline', 'visits'] }).files);
+    const spec = fresh('visits.spec.json');
+    const started = await cli('init', folder, '--root', join(folder, 'visits', 'visits.schema.json'), '-o', spec, '-n', '30');
+    expect(started.status).toBe(0);
+    const written = JSON.parse(readFileSync(spec, 'utf8')) as SimulationSpec;
+    // By its name, not by where the folder is on this computer.
+    expect(written.root).toBe('visits.schema.json');
+    expect(Object.keys(written.variables!)).toEqual(['visit_number', 'systolic_bp', 'attended']);
+
+    const checked = await cli('check', folder, '--spec', spec, '-n', '200');
+    expect(checked.stderr).toBe('');
+    expect(checked.status).toBe(0);
+    expect(checked.stdout).toContain('Marlow Vale — Clinic visits');
+    const simulated = await cli('simulate', folder, '--spec', spec);
+    expect(simulated.status).toBe(0);
+    expect(parsed(simulated.stdout)).toHaveLength(30);
+    expect(Object.keys(parsed(simulated.stdout)[0]!)).toEqual(['participant_id', 'visit_number', 'systolic_bp', 'attended']);
+    // --root still has the last word.
+    const other = await cli('simulate', folder, '--spec', put(fresh('plain.spec.json'), { root: 'visits' }), '--root', 'baseline', '-n', '3');
+    expect(other.status).toBe(0);
+    expect(Object.keys(parsed(other.stdout)[0]!)).toContain('ever_smoked');
   });
 });

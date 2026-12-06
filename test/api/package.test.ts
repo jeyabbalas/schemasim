@@ -132,8 +132,12 @@ describe('the two entries', () => {
     'fileExtension',
     'mimeType',
     'version',
+    'readSchemaPackage',
+    'looksLikeSchema',
+    'looksLikeSpec',
+    'withoutSharedFolders',
   ];
-  const NODE_ONLY = ['loadSchemas', 'looksLikeSchema', 'loadSpec', 'simulateToFile', 'simulateToParts', 'partPaths', 'createFileSink', 'runCli'];
+  const NODE_ONLY = ['loadSchemas', 'loadSchemaPackage', 'loadSpec', 'simulateToFile', 'simulateToParts', 'partPaths', 'createFileSink', 'runCli'];
 
   it('the main entry exports what the documentation names', () => {
     const exported = api as Record<string, unknown>;

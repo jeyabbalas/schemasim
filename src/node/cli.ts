@@ -1,7 +1,8 @@
 /** The command line: simulate, check, init, describe. */
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { renderReportHtml } from '../check/html.js';
 import { check } from '../check/report.js';
@@ -17,7 +18,7 @@ import type { SimulationSpec } from '../spec/types.js';
 import { specTemplate } from '../template.js';
 import { version } from '../version.js';
 import { loadSpec, simulateToFile, simulateToParts, type FileResult } from './files.js';
-import { loadSchemas } from './load.js';
+import { loadSchemaPackage } from './load.js';
 
 /** Where the command line reads its surroundings from; replaceable in tests. */
 export interface CliStreams {
@@ -29,8 +30,11 @@ const HELP = `schemasim ${version} — simulate valid tabular datasets from a JS
 
 Usage: schemasim <command> <schema> [options]
 
-  <schema>  A directory holding the JSON Schema files of one dataset, or its index
-            schema file (the files it refers to are found automatically).
+  <schema>  The directory of a dataset's JSON Schema files, or its index schema
+            file (the files it refers to are found automatically). The directory
+            may hold anything else too, as the whole output of schemify does: toy
+            data, web pages and tools are passed over. When it describes several
+            tables, name the index schema file of one, or add --root.
 
 Commands:
   simulate   Simulate records that are valid against the schema
@@ -57,7 +61,8 @@ nothing is missing.
                            (${FORMATS.join(', ')})
       --seed <seed>        Seed of the random numbers; the same seed gives the
                            same data (default: the specification's, else 1)
-      --root <name>        Which index schema, when the directory holds several
+      --root <name>        Which table, when the directory describes several:
+                           the file name, path or title of its index schema
       --start <number>     Number of the first record, to produce one dataset in
                            several runs (default 0)
       --parts <number>     Split the output over this many files, written in
@@ -66,7 +71,7 @@ nothing is missing.
       --pretty             Indent JSON output
       --no-validate        Do not prove each record valid before writing it (faster)
       --assert-formats     Treat "format" (date, email…) as a constraint
-  -q, --quiet              No progress or summary on standard error
+  -q, --quiet              No progress, notes or summary on standard error
   -h, --help
 
 Without --out, records go to standard output as JSON. From ${LARGE_TABLE.toLocaleString('en-US')} records on,
@@ -93,7 +98,8 @@ with what was asked.
       --all                List every variable, not only those the specification
                            mentions or that raised a remark
       --seed <seed>        Seed of the pilot
-      --root <name>        Which index schema, when the directory holds several
+      --root <name>        Which table, when the directory describes several:
+                           the file name, path or title of its index schema
       --assert-formats     Treat "format" (date, email…) as a constraint
   -q, --quiet              Print only errors and warnings
   -h, --help
@@ -114,7 +120,8 @@ delete what you do not care about, then run "schemasim check".
   -n, --records <number>   The number of records to put in it (default 1000)
       --bare               Without the explanatory notes
       --force              Overwrite an existing file
-      --root <name>        Which index schema, when the directory holds several
+      --root <name>        Which table, when the directory describes several:
+                           the file name, path or title of its index schema
   -h, --help
 `;
 
@@ -126,7 +133,8 @@ ranges, and the rules that link variables.
 
   -s, --spec <file>        A specification whose "kinds" (reclassified codes) apply
       --json               As JSON
-      --root <name>        Which index schema, when the directory holds several
+      --root <name>        Which table, when the directory describes several:
+                           the file name, path or title of its index schema
   -h, --help
 `;
 
@@ -167,15 +175,52 @@ function seedOf(value: string | boolean | undefined): number | string | undefine
   return /^-?\d+$/.test(text) && Number.isSafeInteger(Number(text)) ? Number(text) : text;
 }
 
+/** Is there a file at this path? */
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The schema document that a path on disk is, when the path is one of the files that were loaded:
+ * under the same spelling, or as the same file reached another way (a link, another letter case).
+ */
+function loadedAs(path: string, schemas: readonly SchemaDocument[]): string | undefined {
+  if (!isFile(path)) return undefined;
+  const href = pathToFileURL(resolve(path)).href;
+  if (schemas.some((document) => document.uri === href)) return href;
+  try {
+    const real = realpathSync.native(resolve(path));
+    for (const document of schemas) {
+      if (document.uri.startsWith('file:') && realpathSync.native(fileURLToPath(document.uri)) === real) return document.uri;
+    }
+  } catch {
+    // not to be found that way
+  }
+  return undefined;
+}
+
 async function inputs(schema: string, values: Record<string, string | boolean | undefined>): Promise<{ schemas: SchemaDocument[]; spec?: SimulationSpec; base: SimulatorOptions }> {
-  const schemas = await loadSchemas(schema);
+  const { documents: schemas, roots } = await loadSchemaPackage(schema);
   const base: SimulatorOptions = { schemas };
   let spec: SimulationSpec | undefined;
   if (typeof values.spec === 'string') {
     spec = await loadSpec(values.spec);
     base.spec = spec;
   }
-  if (typeof values.root === 'string') base.root = values.root;
+  if (typeof values.root === 'string') {
+    // The index schema may be named the way a shell completes it, as the path of the file. Only a
+    // path to one of the schema files is read that way: any other file of that name is a coincidence.
+    base.root = loadedAs(values.root, schemas) ?? values.root;
+  } else if ((spec as { root?: unknown } | undefined)?.root === undefined) {
+    // A schema file that is named is the table to simulate, whatever tables its references bring
+    // along. (A file of definitions describes none: then the usual choice applies.)
+    const own = loadedAs(schema, schemas);
+    if (own !== undefined && roots[0]?.uri === own) base.root = own;
+  }
   const seed = seedOf(values.seed);
   if (seed !== undefined) base.seed = seed;
   if (values['assert-formats'] === true) base.assertFormats = true;
@@ -281,6 +326,8 @@ async function simulateCommand(args: string[], streams: CliStreams): Promise<num
 
   // The simulator is built once here so that specification errors surface before anything is written.
   const simulator = new Simulator(base);
+  // What the schema files left open: a reference answered by a file whose name merely fits, a file that lies there twice.
+  for (const warning of simulator.model.set.warnings) note(`Note: ${warning}`);
   for (const issue of simulator.issues) if (issue.severity === 'warning') note(formatIssue(issue));
   const count = records ?? simulator.defaultRecords;
   simulator.checkCount(count, start ?? 0);

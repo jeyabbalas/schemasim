@@ -7,6 +7,7 @@ import { variableTypeOf } from './check/report.js';
 import { numberText } from './check/text.js';
 import { boundedHull } from './engine/numeric.js';
 import { DEFAULT_LENGTH_SPREAD, LookupPlan, type ValuePlan } from './engine/value.js';
+import { SchemaSet } from './schema/resolve.js';
 import { Simulator, type SimulatorOptions } from './simulate.js';
 import type { SimulationSpec, VariableSpec } from './spec/types.js';
 
@@ -187,7 +188,14 @@ export function specTemplate(options: SimulatorOptions & TemplateOptions): Simul
   // As many as asked, within what the table can have: its limits on rows and the values of its identifier.
   spec.records = Math.min(Math.max(records ?? 1000, model.minItems), model.maxItems, simulator.engine.capacity);
   spec.seed = 1;
-  if (root !== undefined) spec.root = root;
+  // The specification says which table it is for, unless that is the table simulated anyway when
+  // nothing is said: it does not fit another. The table named with the option is the one described
+  // here, whatever a specification that came along says.
+  if (rest.root === undefined && root !== undefined) spec.root = root;
+  else {
+    const roots = (rest.schemas instanceof SchemaSet ? rest.schemas : new SchemaSet(rest.schemas)).findRoots();
+    if (!(roots.length === 1 && roots[0]!.uri === model.root.uri)) spec.root = model.root.name;
+  }
   if (kinds !== undefined) spec.kinds = kinds;
   spec.variables = variables;
   // Nothing is missing unless asked: a rate of zero is the place to change that.

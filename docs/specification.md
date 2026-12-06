@@ -110,7 +110,7 @@ The kind comes from the schema's `x-value-kind: "sentinel"` annotation together 
 | `records` | whole number | How many records to simulate, unless said when simulating. Default 100, or as near to 100 as the table can be when it cannot have 100 (its `minItems` and `maxItems`, the number of values its identifier can take). A number the table cannot have is an error. |
 | `seed` | number or text | Seed of the random numbers. The same seed, schema and specification give the same data, record for record. Default 1. |
 | `decimals` | 0 to 12 | Decimal places of non-integer numbers that have no better indication. |
-| `root` | text | Which index schema to simulate when the schema set has several: a file name, `$id` or title. |
+| `root` | text | Which table to simulate when the schema files describe several: the file name of its index schema (`visits.schema.json`), the end of its path (`visits/visits.schema.json`), its `$id` or its title. `schemasim init` writes it when it is needed. `--root` on the command line, or the table chosen on the demo page, takes precedence. |
 | `variables` | object | [What each variable looks like.](#variables) |
 | `joint` | list | [Tables of value combinations.](#joint-tables-of-combinations) |
 | `correlations` | list | [Rank correlations.](#correlations) |

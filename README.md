@@ -59,7 +59,28 @@ schemasim check smoking-survey.schema.json -s survey.spec.json --html check.html
 schemasim simulate smoking-survey.schema.json -s survey.spec.json -n 100000 -o survey.parquet
 ```
 
-`<schema>` is the index schema file, or the folder of a schema package (the files it refers to are found automatically).
+`<schema>` is the index schema file, or a folder with the schema files anywhere in it (the files they refer to are found automatically).
+
+### The output of schemify, as it is
+
+Give schemasim the whole folder that the [schemify](https://github.com/jeyabbalas/skills) skill wrote, or a clone of the repository it is kept in. Only the schema files are read. Toy data, ledgers, web pages, scripts and project state are passed over, wherever they lie:
+
+```sh
+schemasim describe my-study/
+schemasim simulate my-study/ -n 1000 -o my-study.csv
+```
+
+A folder can describe several tables. schemasim then lists them and asks which one you mean. Name it with `--root`, or give its index schema file in place of the folder:
+
+```sh
+schemasim simulate my-study/ --root visits.schema.json -n 1000 -o visits.csv
+schemasim simulate my-study/visits/visits.schema.json -n 1000 -o visits.csv
+schemasim init my-study/ --root visits.schema.json -o visits.spec.json
+```
+
+The first two lines do the same. The third writes `"root"` into the specification, so that the commands that take the specification need no `--root`.
+
+The [demo](https://jeyabbalas.github.io/schemasim/) takes the same folder: drop it on the page or choose it, and pick the table from a list when there are several. The files are read by your browser and are not sent anywhere.
 
 ## A specification
 
@@ -201,6 +222,8 @@ await simulateToFile({ schemas, spec, records: 50_000, output: 'study.parquet' }
 await simulateToParts({ schemas, spec, records: 20_000_000, output: 'study.parquet', parts: 8 });
 ```
 
+`loadSchemas` takes what the command line takes: an index schema file, or a folder with the schema files anywhere in it. `loadSchemaPackage` also tells you which tables the folder describes and which files it passed over. In a browser, `readSchemaPackage` does the same sorting for the files of a folder that somebody dropped on your page.
+
 In a page without a build step, import the single-file build that the demo runs on:
 
 ```html
@@ -213,7 +236,7 @@ Other exports: `describe` and `renderDescriptionText` (what `schemasim describe`
 
 ## What the schema needs to look like
 
-- JSON Schema draft 2020-12, with the table as `"type": "array"` whose `items` describe one record. **One index schema per dataset**; it may refer to any number of other files with `$ref`.
+- JSON Schema draft 2020-12, with the table as `"type": "array"` whose `items` describe one record. **One index schema per dataset**; it may refer to any number of other files with `$ref`. A folder that describes several tables has one index schema for each, and `root` says which table to simulate.
 - Coded variables as `enum`, `const`, or `oneOf`/`anyOf` of `const` with a `title` per level. Numbers with `minimum`, `maximum`, `multipleOf`. Text with `pattern`, `format`, `minLength`, `maxLength`.
 - Rules as `if`/`then`/`else`, `allOf`, `anyOf`, `oneOf`, `not`, `dependentRequired`, `dependentSchemas`, at the record level or inside nested values. `additionalProperties` and `unevaluatedProperties` are honoured.
 - Nested values as `type: object` (a group, or a lookup with `additionalProperties`/`patternProperties`) and `type: array` (lists of values or of entries, with `minItems`, `maxItems`, `uniqueItems`, `contains`).

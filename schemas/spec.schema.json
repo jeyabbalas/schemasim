@@ -32,7 +32,7 @@
     },
     "root": {
       "type": "string",
-      "description": "Which index schema to simulate when the schema set has several: a file name, $id or title."
+      "description": "Which table to simulate when the schema files describe several: the file name of its index schema, the end of its path, its $id or its title."
     },
     "variables": {
       "description": "How each variable is simulated, by path: age, residence.region, pregnancies[].outcome, codes[], labs.*",

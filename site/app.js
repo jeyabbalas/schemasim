@@ -134,9 +134,27 @@ const state = {
   /** The schema files: { uri, text }. */
   files: [],
   shown: 0,
+  /** The table picked among those the files describe (the address of its index schema), or null: not picked. */
+  root: null,
+  /** The tables the files describe. */
+  roots: [],
+  /** What the last folder or selection of files held: { source, schemas, added, replaced, ignored, others, spec, otherSpecs }. */
+  load: null,
+  /** Bumped when another schema is chosen or everything is removed: what was still being loaded for the page as it was is dropped. */
+  loading: 0,
+  /** The specification that came with a folder, as it was put into step 2: not the user's own writing until it is changed. */
+  cameWith: null,
+  /** The parts of the specification that the description depends on, as last described. */
+  describedWith: '',
   description: null,
+  /** Counts the readings of the schema, so that the answer to an earlier one is dropped. */
+  describing: 0,
+  /** The table that was last described (the address of its index schema). */
+  describedRoot: undefined,
   /** Bumped whenever the schema or the specification changes; stale answers are dropped. */
   revision: 0,
+  /** Counts the checks, and is bumped when the results are cleared: only the latest check writes its status. */
+  checking: 0,
   reportHtml: null,
   reportRevision: -1,
   /** The last simulation: what was asked, and its Parquet bytes. */
@@ -167,7 +185,9 @@ function readSchemas() {
     try {
       return { uri: file.uri, schema: JSON.parse(file.text) };
     } catch (error) {
-      throw new Error(`${file.uri} is not valid JSON: ${jsonProblem(file.text, error)}`);
+      const failure = new Error(`${file.uri} is not valid JSON: ${jsonProblem(file.text, error)}`);
+      failure.uri = file.uri;
+      throw failure;
     }
   });
 }
@@ -212,12 +232,15 @@ function tidy(value, level = 0) {
   return `{\n${entries.map(([key, child]) => `${pad}  ${JSON.stringify(key)}: ${tidy(child, level + 1)}`).join(',\n')}\n${pad}}`;
 }
 
-function setStatus(id, kind, text, detail) {
+/** A status line, with more below it when there is more: as it is, or folded under a heading (`fold`) when it is long. */
+function setStatus(id, kind, text, detail, fold) {
   const box = $(id);
   box.replaceChildren();
   if (!text) return;
   box.append(h('span', { class: kind }, text));
-  if (detail) box.append(h('pre', null, detail));
+  if (!detail) return;
+  if (fold) box.append(h('details', null, h('summary', null, fold), h('pre', null, detail)));
+  else box.append(h('pre', null, detail));
 }
 
 function issueItem(issue) {
@@ -239,7 +262,7 @@ function renderExamples() {
   box.replaceChildren();
   const cards = [
     ...state.examples.map((example) => ({ id: example.id, name: example.title, what: example.summary, facts: example.facts })),
-    { id: OWN, name: 'Your own schema', what: 'Load the files of a JSON Schema package, or paste a schema.', facts: 'Stays on this computer' },
+    { id: OWN, name: 'Your own schema', what: 'Load a folder of JSON Schema files, such as the output of schemify as it is, or paste a schema.', facts: 'Stays on this computer' },
   ];
   for (const card of cards) {
     box.append(
@@ -260,13 +283,24 @@ function renderExamples() {
   }
 }
 
-function chooseExample(id) {
+/** Show an example, or the panel for a schema of one's own. `byLoad`: files that were chosen bring the panel up themselves. */
+function chooseExample(id, byLoad = false) {
   if (id === state.exampleId) return;
   state.exampleId = id;
   renderExamples();
   const example = currentExample();
   $('own-panel').hidden = id !== OWN;
   $('spec-example').disabled = !example;
+  state.root = null;
+  state.roots = [];
+  state.describedRoot = undefined;
+  state.load = null;
+  state.cameWith = null;
+  // The list of tables was of the files that were here.
+  renderTables();
+  // Whatever was still being loaded was meant for the page as it was. Not so when the page for a
+  // schema of one's own is asked for: that is where a load ends up.
+  if (!byLoad && id !== OWN) supersedeLoads();
   if (example) {
     state.files = example.files.map((file) => ({ ...file }));
     state.shown = Math.max(0, state.files.findIndex((file) => file.uri === example.index));
@@ -306,45 +340,199 @@ function renderFiles() {
   $('schema-text').value = state.files[state.shown]?.text ?? '';
   $('schema-text').scrollTop = 0;
   $('schema-text').disabled = state.files.length === 0;
+  $('clear-files').hidden = state.files.length === 0 || state.exampleId !== OWN;
+}
+
+/** A list in words, cut short: "a, b, c and 4 more". */
+function someOf(names, limit = 4) {
+  if (names.length <= limit) return names.join(', ');
+  return `${names.slice(0, limit).join(', ')} and ${number.format(names.length - limit)} more`;
+}
+
+/** What the last folder held beside the schema files, said once below the status. */
+function renderLoadNote() {
+  const note = $('load-note');
+  const load = state.load;
+  note.hidden = !load || state.files.length === 0;
+  if (note.hidden) return;
+  const parts = [];
+  if (load.schemas > 0) {
+    const replaced = load.replaced ?? [];
+    const from = load.source ? ` from \u201c${load.source}\u201d` : '';
+    if (replaced.length === load.schemas) parts.push(`Replaced ${someOf(replaced)} with the ${replaced.length === 1 ? 'file' : 'files'} of that name.`);
+    else if (replaced.length > 0) parts.push(`Added ${plural(load.schemas - replaced.length, 'schema file')}, and replaced ${someOf(replaced)} with the ${replaced.length === 1 ? 'file' : 'files'} of that name.`);
+    else parts.push(`${load.added ? 'Added' : 'Read'} ${plural(load.schemas, 'schema file')}${from}.`);
+  }
+  const unread = load.ignored.filter((entry) => entry.reason === 'unread');
+  const passed = load.ignored.filter((entry) => entry.reason !== 'unread');
+  if (passed.length > 0) {
+    const names = passed.map((entry) => (entry.reason === 'invalid' ? `${entry.name} (not valid JSON)` : entry.name));
+    parts.push(`Passed over ${plural(passed.length, 'JSON file')} that ${passed.length === 1 ? 'is not a schema' : 'are not schemas'}: ${someOf(names)}.`);
+  }
+  if (unread.length > 0) {
+    const names = unread.map((entry) => `${entry.name} (${entry.message.replace(/^not read: /, '')})`);
+    parts.push(`${plural(unread.length, 'JSON file')} ${unread.length === 1 ? 'was' : 'were'} not read: ${someOf(names, 2)}.`);
+  }
+  if (load.others > 0) parts.push(`${plural(load.others, 'other file')} ${load.others === 1 ? 'was' : 'were'} not looked at.`);
+  if (load.unreadable > 0) parts.push(`${plural(load.unreadable, 'folder')} could not be read.`);
+  if (load.spec) parts.push(`The specification ${load.spec} was put into step 2.`);
+  // A specification that was not taken: step 2 holds the user's own, or there were several to choose from.
+  const kept = load.otherSpecs ?? [];
+  if (kept.length === 1) parts.push(`${kept[0]} is a specification; step 2 keeps what is written there. To use it, choose that file by itself.`);
+  else if (kept.length > 1) parts.push(`There are ${number.format(kept.length)} specifications here (${someOf(kept, 3)}): to use one, choose that file by itself.`);
+  note.textContent = parts.join(' ');
+  note.title = load.ignored.map((entry) => `${entry.name}: ${entry.message}`).join('\n');
+}
+
+/**
+ * The tables the files describe, to choose from when there are several. `current`: the table that
+ * is shown, or that was meant or tried; `how` it came to be that one; `asked`: the specification
+ * names one ("root"), `named`: the table that is, `fits`: how many files its name fits when it
+ * fits several; `failed`: the table could not be read.
+ */
+function renderTables({ current, how, named, asked = false, fits = 0, failed = false } = {}) {
+  const box = $('table-pick');
+  const count = state.roots.length;
+  // With fewer than two tables there is nothing to choose, unless one was chosen that is not
+  // among them any more: that choice must not be out of reach.
+  box.hidden = state.files.length === 0 || (count < 2 && state.root === null);
+  if (box.hidden) return;
+  const select = $('table-select');
+  const known = current !== undefined && state.roots.some((root) => root.uri === current);
+  select.replaceChildren(
+    // No table to show: the specification names one that is not among these.
+    ...(current === undefined ? [h('option', { value: '', disabled: true }, 'Choose a table\u2026')] : []),
+    ...state.roots.map((root) => h('option', { value: root.uri }, `${root.title ?? root.name} \u00b7 ${plural(root.variables, 'variable')} \u00b7 ${root.name}`)),
+    ...(current !== undefined && !known ? [h('option', { value: current }, current)] : []),
+  );
+  select.value = current ?? '';
+  const several = count === 0 ? 'These files describe no table.' : `These files describe ${plural(count, 'table')}.`;
+  const fitting = `fits ${number.format(fits)} of the files`;
+  let note = several;
+  if (how === 'auto') note = failed ? `${several} The largest cannot be simulated as it is: choose another here.` : `${several} The largest is shown: choose another here.`;
+  else if (how === 'spec' && named !== undefined) note = `${several} The specification names this one ("root").`;
+  else if (how === 'spec' && fits > 1) note = `${several} The "root" of the specification ${fitting}: choose a table here, or give more of its path in step 2.`;
+  else if (how === 'spec') note = `${several} The "root" of the specification names none of them: choose one here, or correct it in step 2.`;
+  else if (how === 'picked' && !known) note = count === 0 ? several : `${several} What was chosen here is not ${count === 1 ? 'that table' : 'one of them'} any more: choose ${count === 1 ? 'it' : 'one'} here.`;
+  else if (how === 'picked' && asked && named === undefined) note = `${several} The "root" of the specification ${fits > 1 ? fitting : 'names none of them'}; the one chosen here is used.`;
+  else if (how === 'picked' && asked && named !== current) note = `${several} The specification names another one ("root"); the one chosen here is used.`;
+  $('table-note').textContent = note;
 }
 
 let schemaTimer;
 let specTimer;
 
-/** The schema changed: describe it again, then look at the specification again. */
+/** The parts of a specification that change how the schema is read: which table, and which codes mean what. */
+function descriptionKey(spec) {
+  return JSON.stringify([spec?.root ?? null, spec?.kinds ?? null]);
+}
+
+/**
+ * The schema changed: describe it again, then look at the specification again. With `again`, nothing
+ * changed and the reading only starts over (it was stopped along with a simulation). With `counted`,
+ * the change was counted where it was made (at the keystroke), and is not counted twice. `fromLoad`:
+ * files were just loaded, and one that cannot be read is shown; `loaded`: they are all there is,
+ * and the index schema of the table that is described is shown.
+ */
 function schemaChanged(options = {}) {
   clearTimeout(schemaTimer);
-  const revision = ++state.revision;
-  markStale();
+  if (!options.again && !options.counted) {
+    state.revision++;
+    markStale();
+  }
+  // The answer is to this reading of the schema; changes to the rest of the specification do not make it stale.
+  const describing = ++state.describing;
+  renderLoadNote();
   if (state.files.length === 0) {
     state.description = null;
+    state.describedRoot = undefined;
+    state.roots = [];
     renderDescription();
+    renderTables();
     setStatus('schema-status', '', '');
     setStatus('spec-status', '', '');
     $('spec-issues').replaceChildren();
     return;
   }
-  let schemas;
-  try {
-    schemas = readSchemas();
-  } catch (error) {
+  /** Nothing can be said of the schema: of other files than before, nothing is known of their tables either. */
+  const unread = (text, detail) => {
     state.description = null;
     renderDescription();
-    setStatus('schema-status', 'bad', error.message);
-    return;
-  }
+    if (state.roots.length === 0) renderTables();
+    setStatus('schema-status', 'bad', text, detail);
+    // There is nothing to hold the specification against.
+    lintSpec();
+  };
   let spec = {};
   try {
     spec = readSpec();
   } catch {
     // The specification's own problems are reported beside its editor.
   }
-  setStatus('schema-status', 'busy', 'Reading the schema…');
-  engine.call('describe', { schemas, spec }).then(
-    (description) => {
-      if (revision !== state.revision) return;
+  // Whatever comes of this reading, it is the one for this "root" and these "kinds": the
+  // specification asks for another only when they change. (Set before anything can fail, or a
+  // reading that failed would be asked for again without end.)
+  state.describedWith = descriptionKey(spec);
+  let schemas;
+  try {
+    schemas = readSchemas();
+  } catch (error) {
+    if ((options.fromLoad || options.loaded) && error.uri !== undefined) {
+      // A file that came cut off or mistyped: show it, to be put right.
+      const index = state.files.findIndex((file) => file.uri === error.uri);
+      if (index >= 0 && index !== state.shown) {
+        state.shown = index;
+        renderFiles();
+      }
+      $('schema-files').open = true;
+    }
+    unread(error.message);
+    return;
+  }
+  setStatus('schema-status', 'busy', 'Reading the schema\u2026');
+  engine.call('describe', { schemas, spec, root: state.root ?? undefined }).then(
+    ({ description, problem, roots, how, named, asked, fits, tried }) => {
+      if (describing !== state.describing) return;
+      state.roots = roots;
+      if (!description && state.root !== null && roots.length === 0) {
+        // What was chosen is no table any more, and there is none to choose in its place: the
+        // files are read without the choice, to say what they are.
+        state.root = null;
+        schemaChanged({ ...options, again: true });
+        return;
+      }
       state.description = description;
       renderDescription();
+      // The table that is described; failing that, the one that was meant or tried.
+      renderTables({ current: description?.root ?? state.root ?? named ?? tried, how, named, asked, fits, failed: !description });
+      if (!description) {
+        const nowhere = how === 'spec' && named === undefined;
+        setStatus(
+          'schema-status',
+          'bad',
+          nowhere
+            ? fits > 1
+              ? 'The specification names a table ("root") by a name that several of these files have.'
+              : 'The specification names a table ("root") that these files do not describe.'
+            : roots.length > 1
+              ? 'This table cannot be simulated as it is.'
+              : 'This schema cannot be simulated as it is.',
+          problem.message,
+        );
+        lintSpec();
+        return;
+      }
+      // Another table than before (the specification names it now): what was simulated is of the other one.
+      if (state.describedRoot !== undefined && state.describedRoot !== description.root) clearResults();
+      state.describedRoot = description.root;
+      if (options.loaded) {
+        // Show the index schema of the table that is described.
+        const index = state.files.findIndex((file) => file.uri === description.root);
+        if (index >= 0 && index !== state.shown) {
+          state.shown = index;
+          renderFiles();
+        }
+      }
       const nested = description.variables.length - description.variables.filter((variable) => variable.depth === 0).length;
       const top = description.variables.filter((variable) => variable.depth === 0 && variable.isVariable).length;
       setStatus(
@@ -352,15 +540,16 @@ function schemaChanged(options = {}) {
         'ok',
         `${description.title ?? description.root}: ${number.format(top)} variable${top === 1 ? '' : 's'}${nested > 0 ? `, ${number.format(nested)} more inside nested values` : ''}, ${number.format(description.rules.length)} rule${description.rules.length === 1 ? '' : 's'}.`,
         description.warnings.length > 0 ? description.warnings.join('\n') : undefined,
+        description.warnings.length > 3 ? `${number.format(description.warnings.length)} notes on this schema` : undefined,
       );
       lintSpec();
       if (options.thenCheck) runCheck();
     },
     (error) => {
-      if (error.cancelled || revision !== state.revision) return;
-      state.description = null;
-      renderDescription();
-      setStatus('schema-status', 'bad', 'This schema cannot be simulated as it is.', error.message);
+      if (describing !== state.describing) return;
+      // "Stop" was meant for the simulation that ran: the schema is still to be read.
+      if (error.cancelled) schemaChanged({ ...options, again: true });
+      else unread('This schema cannot be simulated as it is.', error.message);
     },
   );
 }
@@ -473,26 +662,411 @@ function renderDescription() {
   );
 }
 
-async function addFiles(fileList) {
-  const picked = [...fileList].filter((file) => /\.json$/i.test(file.name));
-  if (picked.length === 0) {
-    setStatus('schema-status', 'bad', 'No .json files were found in what you chose.');
+// Folders that never hold the schemas of a package: what was installed or built from something else.
+const PASSED_OVER = new Set(['node_modules', 'dist', 'build', '__pycache__']);
+const PASSED_OVER_WORDS = 'hidden ones, node_modules, dist, build';
+// No schema file is this large; a JSON file that is holds data.
+const MAX_SCHEMA_BYTES = 64 * 1024 * 1024;
+// How much JSON is read at once, lists (data) apart: of those, only the first characters are read.
+const MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+// How long a dropped folder or file may take to answer before the walk goes on without it.
+const WALK_PATIENCE = 20000;
+
+/** Is this folder one to stay out of? Hidden ones (.git) and the ones above. The folder that was chosen itself never is. */
+function passedOverFolder(name) {
+  return name.startsWith('.') || PASSED_OVER.has(name);
+}
+
+/** Is the file at this path (folders and name, as chosen) one to leave alone without a look? */
+function passedOver(path) {
+  const segments = path.split('/');
+  if (segments[segments.length - 1].startsWith('.')) return true;
+  return segments.slice(1, -1).some(passedOverFolder);
+}
+
+/** Paths without the folders that all of them share, so that they read as they do inside the package. */
+function sharedFolders(paths) {
+  if (paths.length === 0) return '';
+  let shared = paths[0].split('/').slice(0, -1);
+  for (const path of paths) {
+    const folders = path.split('/').slice(0, -1);
+    let n = 0;
+    while (n < shared.length && n < folders.length && shared[n] === folders[n]) n++;
+    shared = shared.slice(0, n);
+  }
+  return shared.length > 0 ? `${shared.join('/')}/` : '';
+}
+
+/** `run` for every item, a few at a time, the answers in the order of the items. */
+async function inBatches(items, size, run) {
+  const out = [];
+  for (let i = 0; i < items.length; i += size) out.push(...(await Promise.all(items.slice(i, i + size).map(run))));
+  return out;
+}
+
+/**
+ * The chosen JSON files as the library takes them. Of a list (data, however large) only the first
+ * characters are read: enough to know that it is no schema. The rest is read whole, the smallest
+ * first, for schema files are small and there is a limit to what is read at once.
+ */
+async function readFiles(json) {
+  const peeked = await inBatches(json, 48, async (entry) => {
+    try {
+      const opening = (await entry.file.slice(0, 4096).text()).replace(/^﻿/, '').trimStart();
+      return { ...entry, list: opening.startsWith('[') };
+    } catch (error) {
+      return { ...entry, error: String(error?.message ?? error) };
+    }
+  });
+  let total = 0;
+  const plan = peeked
+    .slice()
+    .sort((a, b) => a.file.size - b.file.size)
+    .map((entry) => {
+      if (entry.list || entry.error !== undefined) return entry;
+      if (entry.file.size > MAX_SCHEMA_BYTES) return { ...entry, error: `${bytesText(entry.file.size)} is more than any schema file takes` };
+      if (total + entry.file.size > MAX_TOTAL_BYTES) return { ...entry, error: 'there is more JSON here than this page reads at once' };
+      total += entry.file.size;
+      return entry;
+    });
+  return inBatches(plan, 24, async ({ path, file, list, error }) => {
+    if (list) return { uri: path, schema: [] };
+    if (error !== undefined) return { uri: path, error };
+    try {
+      return { uri: path, text: await file.text() };
+    } catch (failure) {
+      return { uri: path, error: String(failure?.message ?? failure) };
+    }
+  });
+}
+
+/** The `$id` that the text of a schema declares, where that can be told. */
+function idOf(text) {
+  try {
+    const id = JSON.parse(text).$id;
+    return typeof id === 'string' ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The loaded file whose place a single file takes: the one of the same name. A file that declares
+ * another `$id` than the loaded one is another schema and is added; of several loaded files of
+ * the name, the one with the same `$id` is meant.
+ */
+function placeOf(file) {
+  if (state.files.some((known) => known.uri === file.uri)) return file.uri;
+  const same = state.files.filter((known) => known.uri.split('/').pop() === file.uri);
+  if (same.length === 0) return undefined;
+  const id = typeof file.text === 'string' ? idOf(file.text) : undefined;
+  const twins = id === undefined ? [] : same.filter((known) => idOf(known.text) === id);
+  if (twins.length === 1) return twins[0].uri;
+  if (same.length > 1) return undefined;
+  const other = idOf(same[0].text);
+  return id === undefined || other === undefined || id === other ? same[0].uri : undefined;
+}
+
+/** Loads are taken one after another, in the order they were asked for: none overtakes another. */
+let loads = Promise.resolve();
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+/** Settled when what is being loaded is not wanted any more. */
+let superseded = deferred();
+
+/**
+ * Whatever is still being loaded was meant for the page as it was (an example was chosen since, or
+ * everything removed): it is dropped, and does not keep the next load waiting.
+ */
+function supersedeLoads() {
+  state.loading++;
+  superseded.resolve();
+  superseded = deferred();
+}
+
+/**
+ * Take what was chosen or dropped, once whatever is still being taken is done. `gather` hands
+ * over the files: { entries, others, skipped, unreadable }. They are meant for the page as it was
+ * when they were chosen: when an example is chosen or everything removed in the meantime, they
+ * are dropped.
+ */
+function load(gather) {
+  const epoch = state.loading;
+  const current = () => epoch === state.loading;
+  const gone = superseded.promise;
+  const work = async () => {
+    if (!current()) return;
+    const { entries, ...rest } = await gather();
+    if (current()) await takeFiles(entries, rest, current);
+  };
+  loads = loads
+    // A load that is not wanted any more is not waited for.
+    .then(() => Promise.race([work(), gone]))
+    .catch((error) => {
+      if (current()) setStatus('schema-status', 'bad', 'The files could not be read.', String(error?.message ?? error));
+    });
+  return loads;
+}
+
+/**
+ * Take the files: [{ path, file }], where a path with folders in it comes from a folder. A folder
+ * replaces what is loaded; single files are added to it, or take the place of the loaded file of
+ * their name. The schema files are picked out, and whatever else a folder holds (toy data, project
+ * state, pages, tools) is passed over. `others` counts the files that were not handed over, and
+ * `skipped` the folders that were not entered, and `unreadable` those that could not be read.
+ * Nothing changes on the page unless there is something to take.
+ */
+async function takeFiles(entries, { others = 0, skipped = 0, unreadable = 0 } = {}, current = () => true) {
+  // The same path twice (files of one name from two places, dropped together): the last one stands.
+  const all = [...new Map(entries.map((entry) => [entry.path, entry])).values()];
+  const allJson = all.filter((entry) => /\.json$/i.test(entry.path));
+  const json = allJson.filter((entry) => !passedOver(entry.path));
+  const unlooked = all.length - json.length + others;
+  // A load that brings no schema leaves what is here as it is.
+  const still = state.files.length > 0 ? ' What was loaded before is still here.' : '';
+  const notRead = unreadable > 0 ? `${plural(unreadable, 'folder')} could not be read.` : '';
+  if (json.length === 0) {
+    const files = all.length + others;
+    // Left alone for its own name (a hidden file), or for a folder it lies in.
+    const inFolders = allJson.filter((entry) => entry.path.split('/').slice(1, -1).some(passedOverFolder)).length;
+    let said;
+    if (allJson.length > 0 && inFolders === 0) {
+      said = `${allJson.length === 1 ? 'The only JSON file here is a hidden file (its name starts' : 'The only JSON files here are hidden files (their names start'} with a dot), and hidden files are passed over.`;
+    } else if (allJson.length > 0) {
+      said = `The JSON files you chose are all in folders that are passed over (${PASSED_OVER_WORDS})${inFolders < allJson.length ? ', or are hidden files themselves' : ''}. Choose the folder of the schemas itself.`;
+    } else if (files === 0 && skipped === 0) {
+      said = unreadable > 0 ? `${unreadable === 1 ? 'The folder' : 'The folders'} you chose could not be read.` : 'Nothing could be read from what you chose.';
+    } else {
+      said = `No .json files among the ${plural(files, 'file')} you chose${skipped > 0 ? `; ${plural(skipped, 'folder')} ${skipped === 1 ? 'was' : 'were'} not entered (${PASSED_OVER_WORDS})` : ''}. A schema package is made of JSON Schema files.${notRead === '' ? '' : ` ${notRead}`}`;
+    }
+    setStatus('schema-status', 'bad', said + still);
     return;
   }
-  const loaded = await Promise.all(picked.map(async (file) => ({ uri: file.webkitRelativePath || file.name, text: await file.text() })));
-  // A folder's files share its name as a prefix: drop it, so that paths read as in the package.
-  const first = loaded[0].uri.split('/')[0];
-  const shared = loaded.every((file) => file.uri.startsWith(`${first}/`)) ? first.length + 1 : 0;
-  for (const file of loaded) {
-    const uri = file.uri.slice(shared);
-    const existing = state.files.findIndex((known) => known.uri === uri);
-    if (existing >= 0) state.files[existing] = { uri, text: file.text };
-    else state.files.push({ uri, text: file.text });
+  setStatus('schema-status', 'busy', `Reading ${plural(json.length, 'JSON file')}…`);
+  const read = await readFiles(json);
+  if (!current()) return;
+
+  const own = state.exampleId === OWN;
+  const fromFolder = json.some((entry) => entry.path.includes('/'));
+  // Single files are added to what is loaded, and are sorted together with it: a file that reads
+  // like nothing by itself is a schema when a loaded one refers to it.
+  const adding = own && !fromFolder && state.files.length > 0;
+  const files = adding ? read.map((file) => ({ ...file, uri: placeOf(file) ?? file.uri })) : read;
+  const fresh = new Set(files.map((file) => file.uri));
+  const beside = adding ? state.files.filter((known) => !fresh.has(known.uri)).map((known) => ({ uri: known.uri, text: known.text })) : [];
+  let sorted;
+  for (let attempt = 0; sorted === undefined; attempt++) {
+    try {
+      sorted = await engine.call('sort', { files: [...beside, ...files] });
+    } catch (error) {
+      if (!current()) return;
+      // "Stop" was meant for the simulation that ran: the files are still to be sorted.
+      if (error.cancelled && attempt < 2) continue;
+      setStatus('schema-status', 'bad', `The files could not be sorted.${still}`, error.message);
+      return;
+    }
   }
-  state.files.sort((a, b) => a.uri.localeCompare(b.uri));
-  state.shown = 0;
+  if (!current()) return;
+
+  const texts = new Map(files.map((file) => [file.uri, file.text]));
+  // A schema file that is not valid JSON is kept, to be put right in the editor below.
+  const broken = sorted.ignored.filter((entry) => fresh.has(entry.uri) && entry.reason === 'invalid' && entry.wanted && typeof texts.get(entry.uri) === 'string');
+  const taken = [...sorted.schemas.filter((uri) => fresh.has(uri)), ...broken.map((entry) => entry.uri)].sort();
+  const left = sorted.ignored.filter((entry) => fresh.has(entry.uri) && !broken.includes(entry));
+  const specs = sorted.specs.filter((uri) => fresh.has(uri));
+  const shared = fromFolder ? sharedFolders(taken.length > 0 ? taken : json.map((entry) => entry.path)) : '';
+  // The folder that was chosen, when it was one folder.
+  const top = json[0].path.split('/')[0];
+  const source = fromFolder && json.every((entry) => entry.path.startsWith(`${top}/`)) ? top : '';
+  // Schema files are named as inside their package; whatever else, as inside the folder that was chosen.
+  const short = (path) => (shared !== '' && path.startsWith(shared) ? path.slice(shared.length) : source !== '' ? path.slice(source.length + 1) : path);
+
+  // A specification among the files goes to step 2 when it was chosen by itself, or when nothing of
+  // the user's own is written there: nothing at all, what an example brought, or what came with the
+  // folder that was loaded before.
+  const written = own ? $('spec-text').value : '';
+  const nothingWritten = written.trim() === '' || written.trim() === '{}' || written === state.cameWith;
+  const alone = !fromFolder && json.length === 1;
+  const spec = specs.length === 1 && (alone || nothingWritten) ? specs[0] : undefined;
+  const ignored = left.filter((entry) => entry.reason !== 'spec').map((entry) => ({ name: short(entry.uri), reason: entry.reason, message: entry.message }));
+
+  if (taken.length === 0 && spec === undefined) {
+    const said = left.map((entry) => `${short(entry.uri)}: ${entry.message}`);
+    // Not read (too large, or the browser would not hand it over) is another thing than read and found to be no schema.
+    const unread = left.filter((entry) => entry.reason === 'unread').length;
+    let what;
+    if (unread === json.length) what = json.length === 1 ? 'That JSON file was not read' : `None of the ${number.format(json.length)} JSON files was read`;
+    else what = json.length === 1 ? 'That JSON file is not a JSON Schema' : `None of the ${number.format(json.length)} JSON files is a JSON Schema${unread > 0 ? ` (${number.format(unread)} of them ${unread === 1 ? 'was' : 'were'} not read)` : ''}`;
+    setStatus(
+      'schema-status',
+      'bad',
+      `${what}.${specs.length === 1 ? ` To use the specification ${short(specs[0])}, choose that file by itself.` : ''}${still}`,
+      said.slice(0, 8).join('\n') + (said.length > 8 ? `\n… and ${number.format(said.length - 8)} more` : ''),
+    );
+    return;
+  }
+
+  // There is something to take: from here on the page is the user's own.
+  if (!own) chooseExample(OWN, true);
+  let specName;
+  if (spec !== undefined) {
+    $('spec-text').value = texts.get(spec) ?? '';
+    $('spec-text').scrollTop = 0;
+    // As the editor holds it (its line ends are the editor's), and only as long as it is the
+    // folder's: a specification that was chosen by itself is the user's own.
+    state.cameWith = taken.length > 0 ? $('spec-text').value : null;
+    const records = safeRecords($('spec-text').value);
+    if (records !== undefined) $('sim-records').value = String(records);
+    specName = short(spec);
+  } else if (fromFolder && taken.length > 0 && state.cameWith !== null && written === state.cameWith && written.trim() !== '') {
+    // The specification of the folder that is being replaced goes with it.
+    state.cameWith = null;
+    $('spec-text').value = '{}';
+  }
+  const otherSpecs = specs.filter((uri) => uri !== spec).map(short);
+
+  if (taken.length === 0) {
+    specChanged();
+    if (state.files.length === 0) {
+      setStatus('schema-status', 'warn', `${specName} is a specification: it was put into step 2. Now load the schema it is for.`);
+      return;
+    }
+    // Said in the note on what was loaded, which the reading of the schema does not write over.
+    state.load = { ...(state.load ?? { source: '', schemas: 0, ignored: [], others: 0 }), spec: specName, otherSpecs: [] };
+    schemaChanged();
+    return;
+  }
+
+  const loaded = taken.map((uri) => ({ uri: short(uri), text: texts.get(uri) ?? '' }));
+  const replaced = [];
+  if (adding) {
+    for (const file of loaded) {
+      const existing = state.files.findIndex((known) => known.uri === file.uri);
+      if (existing >= 0) {
+        state.files[existing] = file;
+        replaced.push(file.uri);
+      } else {
+        state.files.push(file);
+      }
+    }
+    state.files.sort((a, b) => (a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0));
+    // The table that was picked stays picked.
+    if (!state.files.some((file) => file.uri === state.root)) state.root = null;
+    state.shown = Math.max(0, state.files.findIndex((file) => file.uri === loaded[0].uri));
+  } else {
+    state.files = loaded;
+    state.root = null;
+    state.roots = [];
+    state.describedRoot = undefined;
+    state.shown = 0;
+    // The list of tables was of the files that were here.
+    renderTables();
+  }
+  state.load = { source, schemas: loaded.length, added: adding, replaced, ignored, others: unlooked, unreadable, spec: specName, otherSpecs };
+  clearResults();
   renderFiles();
-  schemaChanged();
+  schemaChanged({ fromLoad: true, loaded: !adding });
+}
+
+/** The files of an <input type="file">, each with its path inside the folder that was chosen (if one was). */
+function chosen(fileList) {
+  return [...fileList].map((file) => ({ path: file.webkitRelativePath || file.name, file }));
+}
+
+/**
+ * The JSON files of a dropped folder, however deep: people drop the root of a repository, not the
+ * folder of the schemas. Hidden folders and node_modules are not entered (`walk.skipped` counts
+ * them). Of whatever else the folder holds the count is enough (`walk.others`), as it is of what
+ * the browser would not hand over; a folder that cannot be read is counted too (`walk.unreadable`).
+ */
+function walkEntry(entry, prefix, walk) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return false;
+      done = true;
+      resolve();
+      return true;
+    };
+    const other = () => {
+      if (finish()) walk.others++;
+    };
+    const unreadable = () => {
+      if (finish()) walk.unreadable++;
+    };
+    // A reader that never answers (a folder on a drive that went away) does not hold the load up for good.
+    const within = (lost) => {
+      const timer = setTimeout(lost, WALK_PATIENCE);
+      return () => clearTimeout(timer);
+    };
+    if (entry.isFile) {
+      if (!/\.json$/i.test(entry.name) || entry.name.startsWith('.')) other();
+      else {
+        const answered = within(other);
+        entry.file(
+          (file) => {
+            answered();
+            if (finish()) walk.files.push({ path: prefix + entry.name, file });
+          },
+          () => {
+            answered();
+            other();
+          },
+        );
+      }
+    } else if (entry.isDirectory && prefix !== '' && passedOverFolder(entry.name)) {
+      walk.skipped++;
+      resolve();
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const next = () => {
+        // A folder is read a batch at a time, until a batch comes back empty.
+        const answered = within(unreadable);
+        reader.readEntries(
+          (batch) => {
+            answered();
+            if (done) return;
+            if (batch.length === 0) finish();
+            else Promise.all(batch.map((child) => walkEntry(child, `${prefix}${entry.name}/`, walk))).then(next);
+          },
+          () => {
+            answered();
+            unreadable();
+          },
+        );
+      };
+      next();
+    } else {
+      resolve();
+    }
+  });
+}
+
+/** What was dropped on the page: folders are walked, files taken as they are. */
+function takeDrop(event) {
+  const transfer = event.dataTransfer;
+  if (!transfer) return;
+  // The entries must be asked for while the drop is being handled.
+  const entries = [...(transfer.items ?? [])].map((item) => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null)).filter(Boolean);
+  if (entries.length > 0) {
+    load(async () => {
+      // What was dropped may be the root of a repository: say that it is being looked through.
+      setStatus('schema-status', 'busy', 'Looking through what you dropped…');
+      const walk = { files: [], others: 0, skipped: 0, unreadable: 0 };
+      await Promise.all(entries.map((entry) => walkEntry(entry, '', walk)));
+      return { entries: walk.files, others: walk.others, skipped: walk.skipped, unreadable: walk.unreadable };
+    });
+  } else if (transfer.files?.length) {
+    const files = chosen(transfer.files);
+    load(async () => ({ entries: files }));
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -510,22 +1084,41 @@ function lintSpec() {
   clearTimeout(specTimer);
   const revision = state.revision;
   const list = $('spec-issues');
-  if (state.files.length === 0 || !state.description) {
+  if (state.files.length === 0) {
     list.replaceChildren();
     setStatus('spec-status', '', '');
     return;
   }
   let spec;
-  let schemas;
   try {
-    schemas = readSchemas();
     spec = readSpec();
   } catch (error) {
     list.replaceChildren();
     setStatus('spec-status', 'bad', error.message);
     return;
   }
-  engine.call('lint', { schemas, spec }).then(
+  if (descriptionKey(spec) !== state.describedWith) {
+    // The specification now names another table, or gives codes another meaning: read the schema
+    // again first. Also when the last reading came to nothing: the table it named may be right now.
+    // (The change itself was counted when it was made.)
+    schemaChanged({ counted: true });
+    return;
+  }
+  if (!state.description) {
+    // There is nothing to hold the specification against.
+    list.replaceChildren();
+    setStatus('spec-status', '', '');
+    return;
+  }
+  let schemas;
+  try {
+    schemas = readSchemas();
+  } catch (error) {
+    list.replaceChildren();
+    setStatus('spec-status', 'bad', error.message);
+    return;
+  }
+  engine.call('lint', { schemas, spec, root: state.root ?? undefined }).then(
     ({ issues, mentioned, total }) => {
       if (revision !== state.revision) return;
       const errors = issues.filter((issue) => issue.severity === 'error');
@@ -542,7 +1135,12 @@ function lintSpec() {
       }
     },
     (error) => {
-      if (error.cancelled || revision !== state.revision) return;
+      if (revision !== state.revision) return;
+      if (error.cancelled) {
+        // "Stop" was meant for the simulation that ran.
+        lintSpec();
+        return;
+      }
       list.replaceChildren(...(error.issues ?? []).filter((issue) => issue.severity === 'error').slice(0, 40).map(issueItem));
       setStatus('spec-status', 'bad', 'The specification cannot be used.', error.issues ? undefined : error.message);
     },
@@ -569,6 +1167,8 @@ function markStale() {
 function clearResults() {
   state.reportHtml = null;
   state.last = null;
+  // A check that is still running was of what was here: its answer is not shown.
+  state.checking++;
   $('report').hidden = true;
   $('report').removeAttribute('srcdoc');
   $('open-report').hidden = true;
@@ -577,6 +1177,9 @@ function clearResults() {
   setStatus('check-status', '', '');
   setStatus('sim-status', '', '');
 }
+
+/** How many checks are running: the button waits for the last of them. */
+let checksRunning = 0;
 
 function runCheck() {
   let schemas;
@@ -589,17 +1192,25 @@ function runCheck() {
     return;
   }
   const revision = state.revision;
+  const checking = ++state.checking;
+  const changed = 'The schema or the specification changed while this was checked. Check again.';
   const records = Math.min(Math.max(Number($('pilot-records').value) || 2000, 100), 50000);
   const planned = Number($('sim-records').value) || undefined;
   const button = $('run-check');
+  checksRunning++;
   button.disabled = true;
   setStatus('check-status', 'busy', `Simulating a pilot of ${number.format(records)} records…`);
   const started = performance.now();
   engine
-    .call('check', { schemas, spec, seed: readSeed(), records, planned, title: state.description?.title })
+    .call('check', { schemas, spec, root: state.root ?? undefined, seed: readSeed(), records, planned, title: state.description?.title })
     .then(
       (report) => {
-        if (revision !== state.revision) return;
+        // Only the latest check has the word, and it always ends with one.
+        if (checking !== state.checking) return;
+        if (revision !== state.revision) {
+          setStatus('check-status', 'warn', changed);
+          return;
+        }
         state.reportHtml = report.html;
         state.reportRevision = revision;
         const frame = $('report');
@@ -612,12 +1223,14 @@ function runCheck() {
         setStatus('check-status', report.ok ? (warnings > 0 ? 'warn' : 'ok') : 'bad', report.ok ? `The specification can be simulated: ${summary}` : `Not yet: ${summary}`);
       },
       (error) => {
-        if (error.cancelled || revision !== state.revision) return;
-        setStatus('check-status', 'bad', 'The check could not run.', error.message);
+        if (checking !== state.checking) return;
+        if (error.cancelled) setStatus('check-status', 'warn', 'Stopped.');
+        else if (revision !== state.revision) setStatus('check-status', 'warn', changed);
+        else setStatus('check-status', 'bad', 'The check could not run.', error.message);
       },
     )
     .finally(() => {
-      button.disabled = false;
+      if (--checksRunning === 0) button.disabled = false;
     });
 }
 
@@ -682,7 +1295,7 @@ function runSimulation() {
     setStatus('sim-status', 'bad', 'Give a number of records from 1 to 200,000. For more, use the command line: it writes Parquet without holding the table in memory.');
     return;
   }
-  const input = { schemas, spec, seed: readSeed(), records };
+  const input = { schemas, spec, root: state.root ?? undefined, seed: readSeed(), records };
   const revision = state.revision;
   setBusy(true);
   setStatus('sim-status', 'busy', 'Preparing…');
@@ -693,7 +1306,8 @@ function runSimulation() {
         setStatus('sim-status', 'warn', 'The schema or the specification changed while this ran. Simulate again.');
         return;
       }
-      state.last = { input, bytes: result.bytes, result };
+      // Named now for what it holds: the page may show another table by the time it is downloaded.
+      state.last = { input, bytes: result.bytes, result, name: slug() };
       renderTiles(result);
       $('result').hidden = false;
       $('download-note').textContent = '';
@@ -728,7 +1342,7 @@ function renderTiles(result) {
 function downloadFormat(format) {
   const last = state.last;
   if (!last) return;
-  const name = `${slug()}-simulated.${EXTENSION[format]}`;
+  const name = `${last.name}-simulated.${EXTENSION[format]}`;
   if (format === 'parquet') {
     download(new Blob([last.bytes], { type: MIME.parquet }), name);
     $('download-note').textContent = `${name} · ${bytesText(last.bytes.byteLength)}`;
@@ -736,15 +1350,22 @@ function downloadFormat(format) {
   }
   setBusy(true);
   $('download-note').textContent = `Writing ${format.toUpperCase()}…`;
-  engine.call('simulate', { ...last.input, format }, showProgress).then(
+  // Once the records are cleared away (another schema, another table), nothing more is said of them.
+  const progress = (written) => {
+    if (state.last === last) showProgress(written);
+  };
+  engine.call('simulate', { ...last.input, format }, progress).then(
     (result) => {
       setBusy(false);
+      // The records were cleared away meanwhile (another schema, another table): nothing to hand over.
+      if (state.last !== last) return;
       setStatus('sim-status', 'ok', `${number.format(last.result.records)} valid records, seed ${last.result.seed}.`);
       download(new Blob([result.bytes], { type: MIME[format] }), name);
       $('download-note').textContent = `${name} · ${bytesText(result.bytes.byteLength)}`;
     },
     (error) => {
       setBusy(false);
+      if (state.last !== last) return;
       $('download-note').textContent = error.cancelled ? 'Stopped.' : `Could not write ${format.toUpperCase()}: ${error.message}`;
       setStatus('sim-status', 'ok', `${number.format(last.result.records)} valid records, seed ${last.result.seed}.`);
     },
@@ -869,18 +1490,42 @@ function wire() {
     if (!file) return;
     file.text = event.target.value;
     clearTimeout(schemaTimer);
+    // The change counts from the keystroke; the reading that follows it does not count it again.
     state.revision++;
-    schemaTimer = setTimeout(() => schemaChanged(), 500);
+    markStale();
+    schemaTimer = setTimeout(() => schemaChanged({ counted: true }), 500);
   });
   $('variable-filter').addEventListener('input', renderDescription);
 
-  $('pick-files').addEventListener('change', (event) => {
-    addFiles(event.target.files);
-    event.target.value = '';
+  for (const id of ['pick-files', 'pick-folder']) {
+    $(id).addEventListener('change', (event) => {
+      const entries = chosen(event.target.files);
+      // Emptied, so that choosing the same files again is a change again.
+      event.target.value = '';
+      load(async () => ({ entries }));
+    });
+  }
+  $('clear-files').addEventListener('click', () => {
+    state.files = [];
+    state.shown = 0;
+    state.root = null;
+    state.load = null;
+    supersedeLoads();
+    // The specification that came with the folder goes with it; what was written here stays.
+    if (state.cameWith !== null && $('spec-text').value === state.cameWith) $('spec-text').value = '{}';
+    state.cameWith = null;
+    $('schema-files').open = false;
+    clearResults();
+    renderFiles();
+    schemaChanged();
   });
-  $('pick-folder').addEventListener('change', (event) => {
-    addFiles(event.target.files);
-    event.target.value = '';
+  $('table-select').addEventListener('change', (event) => {
+    state.root = event.target.value;
+    const index = state.files.findIndex((file) => file.uri === state.root);
+    if (index >= 0) state.shown = index;
+    clearResults();
+    renderFiles();
+    schemaChanged();
   });
   $('paste-new').addEventListener('click', () => {
     let name = 'schema.json';
@@ -892,17 +1537,39 @@ function wire() {
     $('schema-text').focus();
     setStatus('schema-status', '', '');
   });
+  // Files and folders can be dropped anywhere on the page: a veil shows that they will be taken.
+  const veil = $('drop-veil');
   const drop = $('drop');
-  for (const type of ['dragenter', 'dragover']) {
-    drop.addEventListener(type, (event) => {
-      event.preventDefault();
-      drop.classList.add('over');
-    });
-  }
-  for (const type of ['dragleave', 'drop']) drop.addEventListener(type, () => drop.classList.remove('over'));
-  drop.addEventListener('drop', (event) => {
+  const carriesFiles = (event) => [...(event.dataTransfer?.types ?? [])].includes('Files');
+  window.addEventListener('dragenter', (event) => {
+    if (!carriesFiles(event)) return;
     event.preventDefault();
-    if (event.dataTransfer?.files?.length) addFiles(event.dataTransfer.files);
+    veil.hidden = false;
+    drop.classList.add('over');
+  });
+  window.addEventListener('dragover', (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  });
+  const lift = () => {
+    veil.hidden = true;
+    drop.classList.remove('over');
+  };
+  veil.addEventListener('dragleave', (event) => {
+    if (event.target === veil) lift();
+  });
+  // Whatever becomes of the drag, the veil does not stay.
+  veil.addEventListener('click', lift);
+  window.addEventListener('dragend', lift);
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') lift();
+  });
+  window.addEventListener('drop', (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    lift();
+    takeDrop(event);
   });
 
   $('spec-text').addEventListener('input', specChanged);
@@ -911,7 +1578,7 @@ function wire() {
     if (example) setSpecText(example.spec);
   });
   $('spec-empty').addEventListener('click', () => setSpecText('{}'));
-  $('spec-template').addEventListener('click', () => {
+  const writeTemplate = () => {
     let schemas;
     try {
       schemas = readSchemas();
@@ -920,13 +1587,22 @@ function wire() {
       return;
     }
     setStatus('spec-status', 'busy', 'Writing the template…');
-    engine.call('template', { schemas, records: Number($('sim-records').value) || 1000 }).then(
-      (template) => setSpecText(tidy(template)),
+    const describing = state.describing;
+    engine.call('template', { schemas, root: state.root ?? state.description?.root, records: Number($('sim-records').value) || 1000 }).then(
+      (template) => {
+        // Written for the schema as it was: for another one by now, it is not put into the editor.
+        if (describing === state.describing) setSpecText(tidy(template));
+        else setStatus('spec-status', 'warn', 'The schema changed while the template was written. Ask for it again.');
+      },
       (error) => {
-        if (!error.cancelled) setStatus('spec-status', 'bad', 'No template could be written for this schema.', error.message);
+        // "Stop" was meant for the simulation that ran: the template is still wanted, for the schema as it is.
+        if (error.cancelled && describing === state.describing) writeTemplate();
+        else if (error.cancelled) lintSpec();
+        else setStatus('spec-status', 'bad', 'No template could be written for this schema.', error.message);
       },
     );
-  });
+  };
+  $('spec-template').addEventListener('click', writeTemplate);
   $('spec-format').addEventListener('click', () => {
     try {
       setSpecText(tidy(readSpec()));
@@ -962,7 +1638,9 @@ async function start() {
   const asked = new URL(location.href).searchParams.get('example');
   const first = state.examples.find((example) => example.id === asked)?.id ?? (asked === OWN ? OWN : state.examples[0]?.id ?? OWN);
   renderExamples();
-  chooseExample(first);
+  // Files that were dropped while the examples were fetched are still taken: they bring up the
+  // page for a schema of one's own when they are read.
+  chooseExample(first, true);
 }
 
 start();

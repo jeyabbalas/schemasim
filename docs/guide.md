@@ -43,6 +43,8 @@ schemasim describe smoking-survey.schema.json   # names, levels, how each code w
 schemasim init smoking-survey.schema.json -o survey.spec.json   # a specification that states every default
 ```
 
+In place of one schema file, every command takes a folder: the folder with the schema files, or one that holds them somewhere inside, such as the whole output of schemify or a clone of a repository. What is not a schema is passed over: toy data, ledgers, web pages, scripts. The [browser demo](https://jeyabbalas.github.io/schemasim/) takes the same folder, dropped on the page or chosen from a dialog; the files stay in your browser.
+
 ## 2. Answers, "not applicable" and missing
 
 A cell of an epidemiological dataset can hold three kinds of thing, and treating them alike is the most common way to simulate nonsense.
@@ -509,6 +511,30 @@ Here `baseline` is the exposure prevalence among controls, which is the figure a
 **Long format.** A table with one row per person and visit (an identifier that repeats, next to a time key) is simulated row by row like any other. Nothing ties the rows of one person together: their sex can change from row to row, and a person and visit can occur twice. Describe repeated observations as a list nested in the person's record, as schemify does, and reshape the result if you need the long form; that way the person exists once and the visits hang together.
 
 **Several tables.** One index schema describes one table. Repeated observations belong in nested lists within it. Where a study delivers separate tables linked by an identifier, simulate each from its own schema; identifiers are then not linked between them.
+
+The schemas of such a study often lie in one folder. Given the folder, schemasim does not guess: it lists the tables with the number of variables of each, under the shortest name that picks each one. The [`examples`](../examples) folder of this repository is such a folder, with three tables in it:
+
+```sh
+schemasim describe examples/
+```
+
+```text
+These schema files describe 3 tables. Say which one to simulate with the option "root" (--root on the command line), by any of these names:
+  baseline.schema.json         Juniper Ridge Cohort Study — Baseline with linked follow-up, 60 variables
+  cohort-followup.schema.json  Cohort follow-up, 14 variables
+  smoking-survey.schema.json   Smoking survey, 10 variables
+```
+
+There are three ways to say which:
+
+```sh
+schemasim simulate examples/ --root cohort-followup.schema.json -n 1000 -o followup.csv
+schemasim simulate examples/cohort-followup/cohort-followup.schema.json -n 1000 -o followup.csv
+schemasim init examples/ --root cohort-followup.schema.json -n 1000 -o followup.spec.json
+schemasim simulate examples/ -s followup.spec.json -o followup.csv
+```
+
+The first names the table: by the file name of its index schema, by the end of its path where two files have the same name (`wave2/table.schema.json`), by its `$id` or by its title. The second gives the index schema file in place of the folder, and writes the same records as the first. The last two leave it to the specification: `schemasim init` writes `"root": "cohort-followup.schema.json"` into it whenever the folder describes several tables, and the commands that take the specification then need no `--root`. In the demo, the tables are a list to choose from below the folder.
 
 ## 11. Check, then simulate
 

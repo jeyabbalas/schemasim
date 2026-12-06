@@ -38,6 +38,8 @@
       </div>
     </header>
 
+    <div class="drop-veil" id="drop-veil" hidden><p>Drop the folder of a schema, or its files</p></div>
+
     <main>
       <section class="hero wrap">
         <h1>Simulate a valid dataset from its JSON Schema</h1>
@@ -59,7 +61,10 @@
             <span class="num" aria-hidden="true">1</span>
             <div>
               <h2 id="h-schema">The schema</h2>
-              <p class="sub">A JSON Schema (draft 2020-12) describing the table as an array of records. Pick an example or load your own files.</p>
+              <p class="sub">
+                A JSON Schema (draft 2020-12) describing the table as an array of records. Pick an example, or load your own: the whole
+                folder will do.
+              </p>
             </div>
           </header>
 
@@ -67,14 +72,27 @@
 
           <div class="panel" id="own-panel" hidden>
             <div class="drop" id="drop">
-              <p><strong>Drop your schema files here</strong>, or</p>
+              <p><strong>Drop the folder of your schema here</strong>, or</p>
               <p class="row-buttons">
-                <label class="btn">Choose files…<input type="file" id="pick-files" accept=".json,application/json" multiple hidden /></label>
-                <label class="btn">Choose a folder…<input type="file" id="pick-folder" webkitdirectory hidden /></label>
+                <label class="btn file">Choose a folder…<input type="file" id="pick-folder" webkitdirectory title="" /></label>
+                <label class="btn file">Choose files…<input type="file" id="pick-files" accept=".json,application/json" multiple title="" /></label>
                 <button class="btn" type="button" id="paste-new">Paste a schema</button>
+                <button class="btn quiet" type="button" id="clear-files" hidden>Remove all</button>
               </p>
-              <p class="sub">Load the index schema together with every file it refers to. Files stay on this computer.</p>
+              <p class="sub">
+                Give the whole folder as schemify wrote it, or as it sits in a repository: the schema files are picked out, and the toy data,
+                web pages and tools beside them are passed over. Your browser may ask whether to &ldquo;upload&rdquo; the folder; nothing is
+                sent anywhere. The files are read by this page and stay on this computer.
+              </p>
             </div>
+          </div>
+
+          <p class="sub load-note" id="load-note" hidden></p>
+
+          <div class="table-pick" id="table-pick" hidden>
+            <label class="inline" for="table-select">Table</label>
+            <select id="table-select" aria-describedby="table-note"></select>
+            <span class="sub" id="table-note"></span>
           </div>
 
           <div class="status" id="schema-status" role="status" aria-live="polite"></div>

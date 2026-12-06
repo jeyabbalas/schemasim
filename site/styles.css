@@ -279,6 +279,43 @@ summary:focus-visible {
   flex-wrap: wrap;
   justify-content: center;
 }
+.drop .sub {
+  max-width: 76ch;
+}
+/* Shown while files are dragged over the page: they can be dropped anywhere. */
+.drop-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--page) 82%, transparent);
+  outline: 3px dashed var(--value);
+  outline-offset: -14px;
+}
+.drop-veil p {
+  margin: 0;
+  padding: 14px 22px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-weight: 600;
+  pointer-events: none;
+}
+.load-note {
+  margin-top: 10px;
+}
+/* Which table, when the files describe several. */
+.table-pick {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.table-pick select {
+  max-width: min(100%, 720px);
+}
 .fold {
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -415,6 +452,26 @@ textarea.code.tall {
   opacity: 0.55;
   cursor: default;
 }
+/* A button that opens a file dialog: the input is out of sight and still within reach of the keyboard. */
+.btn.file {
+  position: relative;
+}
+.btn.file input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.btn.file input::file-selector-button {
+  cursor: pointer;
+}
+.btn.file:has(input:focus-visible) {
+  outline: 2px solid var(--value);
+  outline-offset: 2px;
+}
 
 /* Status lines and issues */
 .status {
@@ -475,6 +532,15 @@ textarea.code.tall {
   margin: 6px 0 0;
   font-size: 12.5px;
   color: var(--ink);
+}
+/* A long list of notes stays folded until it is asked for. */
+.status details {
+  margin-top: 4px;
+}
+.status details > summary {
+  cursor: pointer;
+  color: var(--ink-2);
+  width: fit-content;
 }
 .issues {
   list-style: none;
