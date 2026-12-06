@@ -142,7 +142,10 @@ const state = {
   load: null,
   /** Bumped when another schema is chosen or everything is removed: what was still being loaded for the page as it was is dropped. */
   loading: 0,
-  /** The specification that came with a folder, as it was put into step 2: not the user's own writing until it is changed. */
+  /**
+   * The specification that came with a folder, or that the page wrote for the files (the template),
+   * as it was put into step 2: not the user's own writing until it is changed, and gone with the files.
+   */
   cameWith: null,
   /** The parts of the specification that the description depends on, as last described. */
   describedWith: '',
@@ -512,8 +515,8 @@ function schemaChanged(options = {}) {
           'bad',
           nowhere
             ? fits > 1
-              ? 'The specification names a table ("root") by a name that several of these files have.'
-              : 'The specification names a table ("root") that these files do not describe.'
+              ? 'The specification in step 2 names a table ("root") by a name that several of these files have. Give more of its path there.'
+              : 'The specification in step 2 names a table ("root") that these files do not describe. Correct it there, or empty the specification.'
             : roots.length > 1
               ? 'This table cannot be simulated as it is.'
               : 'This schema cannot be simulated as it is.',
@@ -1591,8 +1594,11 @@ function wire() {
     engine.call('template', { schemas, root: state.root ?? state.description?.root, records: Number($('sim-records').value) || 1000 }).then(
       (template) => {
         // Written for the schema as it was: for another one by now, it is not put into the editor.
-        if (describing === state.describing) setSpecText(tidy(template));
-        else setStatus('spec-status', 'warn', 'The schema changed while the template was written. Ask for it again.');
+        if (describing === state.describing) {
+          setSpecText(tidy(template));
+          // It is of these files (it names their table): unless it is changed, it goes when they go.
+          if (state.exampleId === OWN) state.cameWith = $('spec-text').value;
+        } else setStatus('spec-status', 'warn', 'The schema changed while the template was written. Ask for it again.');
       },
       (error) => {
         // "Stop" was meant for the simulation that ran: the template is still wanted, for the schema as it is.
