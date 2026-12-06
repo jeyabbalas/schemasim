@@ -43,6 +43,7 @@
           <a href="https://github.com/jeyabbalas/schemasim/blob/main/docs/guide.md">Guide</a>
           <a href="https://github.com/jeyabbalas/schemasim/blob/main/docs/specification.md">Specification reference</a>
           <a href="https://github.com/jeyabbalas/schemasim/blob/main/docs/api.md">API</a>
+          <a href="https://www.npmjs.com/package/schemasim">npm</a>
           <a href="https://github.com/jeyabbalas/schemasim">GitHub</a>
         </nav>
       </div>
@@ -255,25 +256,29 @@
           <div class="use-grid">
             <div>
               <h3>Command line</h3>
-              <pre><code># not yet on npm: this installs from GitHub into a project
-npm install github:jeyabbalas/schemasim
+              <pre><code># Node.js 22 or later
+npm install -g schemasim
 
 # what the schema says, and what would happen by default
-npx schemasim describe schemas/
+schemasim describe schemas/
 
 # a starting specification that spells out every default
-npx schemasim init schemas/ -o study.spec.json
+schemasim init schemas/ -o study.spec.json
 
 # check it: a report of asked against simulated
-npx schemasim check schemas/ -s study.spec.json --html report.html
+schemasim check schemas/ -s study.spec.json --html report.html
 
 # simulate: JSON, CSV, TSV, Excel or Parquet
-npx schemasim simulate schemas/ -s study.spec.json -n 5000 -o data.csv
-npx schemasim simulate schemas/ -s study.spec.json -n 5000000 -o data.parquet --parts 8</code></pre>
+schemasim simulate schemas/ -s study.spec.json -n 5000 -o data.csv
+schemasim simulate schemas/ -s study.spec.json -n 5000000 -o data.parquet --parts 8</code></pre>
+              <p class="sub">
+                <code>npx schemasim</code> runs the same commands without installing anything. The package is
+                <a href="https://www.npmjs.com/package/schemasim">schemasim on npm</a>.
+              </p>
             </div>
             <div>
               <h3>JavaScript and TypeScript</h3>
-              <pre><code>// npm install github:jeyabbalas/schemasim
+              <pre><code>// npm install schemasim
 import { createSimulator, check, renderReportText } from 'schemasim';
 
 const schemas = [{ uri: 'survey.schema.json', schema }];
@@ -286,8 +291,8 @@ const records = simulator.records(1000);        // an array of objects
 const csv = await simulator.encode('csv');      // the bytes of a file</code></pre>
               <p class="sub">
                 In Node.js, <code>schemasim/node</code> adds <code>loadSchemas()</code>, <code>simulateToFile()</code> and
-                <code>simulateToParts()</code>. In a page without a build step, import
-                <code>https://jeyabbalas.github.io/schemasim/schemasim.browser.js</code>, the single file this demo runs on.
+                <code>simulateToParts()</code>. In a page without a build step, import the single file this demo runs on from
+                <code>https://cdn.jsdelivr.net/npm/schemasim@0.1.0/dist/schemasim.browser.js</code>.
                 The <a href="https://github.com/jeyabbalas/schemasim/blob/main/docs/api.md">API and command-line reference</a> lists every function and option.
               </p>
             </div>

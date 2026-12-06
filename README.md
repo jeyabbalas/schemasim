@@ -1,6 +1,6 @@
 # <img src="site/logo.svg" alt="" width="32" height="32" align="absmiddle"> schemasim
 
-[![CI](https://github.com/jeyabbalas/schemasim/actions/workflows/ci.yml/badge.svg)](https://github.com/jeyabbalas/schemasim/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/schemasim)](https://www.npmjs.com/package/schemasim) [![CI](https://github.com/jeyabbalas/schemasim/actions/workflows/ci.yml/badge.svg)](https://github.com/jeyabbalas/schemasim/actions/workflows/ci.yml)
 
 Simulate valid tabular datasets from the JSON Schema that describes them, and from whatever summary statistics you have.
 
@@ -20,23 +20,15 @@ No real record is involved at any point. schemasim never looks at data: what goe
 
 ## Install
 
-schemasim is not on npm yet. Until it is, it installs from GitHub and builds itself on the way (Node.js 22 or later):
+schemasim is [on npm](https://www.npmjs.com/package/schemasim). It needs Node.js 22 or later.
 
 ```sh
-npx github:jeyabbalas/schemasim --help         # run the command line without installing anything
-npm install github:jeyabbalas/schemasim        # into a project: the library, and the command as "npx schemasim"
+npm install -g schemasim       # the "schemasim" command, as the examples below use it
+npm install schemasim          # into a project: the library, and the command as "npx schemasim"
+npx schemasim --help           # the command line without installing anything
 ```
 
-For a `schemasim` command that works everywhere, as the examples below assume, clone the repository and link it:
-
-```sh
-git clone https://github.com/jeyabbalas/schemasim.git
-cd schemasim
-npm install        # also builds
-npm link           # puts "schemasim" on your PATH
-```
-
-`npm install -g github:…` does not work for a package that has to be built first: in global mode npm leaves the build tools out.
+The development version, ahead of the latest release, installs from GitHub and builds itself on the way: `npm install github:jeyabbalas/schemasim`.
 
 ## Five minutes on the command line
 
@@ -224,13 +216,15 @@ await simulateToParts({ schemas, spec, records: 20_000_000, output: 'study.parqu
 
 `loadSchemas` takes what the command line takes: an index schema file, or a folder with the schema files anywhere in it. `loadSchemaPackage` also tells you which tables the folder describes and which files it passed over. In a browser, `readSchemaPackage` does the same sorting for the files of a folder that somebody dropped on your page.
 
-In a page without a build step, import the single-file build that the demo runs on:
+In a page without a build step, import the single-file browser build from a CDN, pinned to a release so that it does not change under you:
 
 ```html
 <script type="module">
-  import { createSimulator } from 'https://jeyabbalas.github.io/schemasim/schemasim.browser.js';
+  import { createSimulator } from 'https://cdn.jsdelivr.net/npm/schemasim@0.1.0/dist/schemasim.browser.js';
 </script>
 ```
+
+A bundler finds the same file as `schemasim/browser`.
 
 Other exports: `describe` and `renderDescriptionText` (what `schemasim describe` prints), `specTemplate` (what `schemasim init` writes), `createTableWriter` and `encodeTable` (the output formats on their own), `SchemaSet`, and `SchemaSimError` with a stable `code` and the list of `issues`. Types ship with the package, and the [API and command-line reference](docs/api.md) lists every function and option.
 

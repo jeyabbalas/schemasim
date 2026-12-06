@@ -14,11 +14,15 @@ Types ship with the package; this page names the pieces and says what they are f
 
 ## Entry points
 
+```sh
+npm install schemasim
+```
+
 | Import | Contains | Runs in |
 |---|---|---|
 | `schemasim` | everything on this page except the Node.js section | browsers, Node.js, workers |
 | `schemasim/node` | the above, plus reading schema packages and writing files | Node.js 22 or later |
-| `schemasim/browser` | the main entry as one self-contained, minified file | browsers without a build step |
+| `schemasim/browser` | the main entry as one self-contained, minified file; from a CDN, `https://cdn.jsdelivr.net/npm/schemasim@0.1.0/dist/schemasim.browser.js` | browsers without a build step |
 | `schemasim/spec.schema.json` | the JSON Schema of the specification format | |
 
 The main entry does not touch the file system or the network. Schemas go in as parsed JSON:
@@ -268,6 +272,8 @@ Each issue of a specification has a stable `code` of its own (`unknown-variable`
 ```text
 schemasim <command> <schema> [options]
 ```
+
+`npm install -g schemasim` puts the command on your path; `npx schemasim` runs it without installing.
 
 `<schema>` is a folder with the JSON Schema files of a dataset in it, or its index schema file. The folder may hold anything else too, as the whole output of schemify does: toy data, web pages and tools are passed over. When it describes several tables, the command lists them and stops; name the index schema file of one in place of the folder, or add `--root`. An index schema file that is named is the table that is simulated, whatever other tables its references bring along; `--root` and the `root` of a specification still have the last word.
 

@@ -2,7 +2,7 @@
 
 This guide explains the ideas behind schemasim and how to put them to work on the kind of data cancer epidemiology produces. The [specification reference](specification.md) lists every key; this is the place to learn which one to reach for.
 
-The snippets use the three schemas in [`examples/`](../examples), so you can run all of them:
+The snippets use the three schemas in [`examples/`](../examples), so you can run all of them once schemasim is installed (`npm install -g schemasim`, Node.js 22 or later):
 
 | Example | What it shows |
 |---|---|

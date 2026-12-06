@@ -35,7 +35,7 @@ function declared(text: string): Set<string> {
 describe('imports shown in the documentation', () => {
   const found: Array<{ file: string; from: string; name: string }> = [];
   for (const file of PAGES) {
-    for (const match of read(file).matchAll(/import\s*\{([^}]+)\}\s*from\s*'(schemasim(?:\/node|\/browser)?|https:\/\/jeyabbalas\.github\.io\/schemasim\/schemasim\.browser\.js)'/g)) {
+    for (const match of read(file).matchAll(/import\s*\{([^}]+)\}\s*from\s*'(schemasim(?:\/node|\/browser)?|https:\/\/jeyabbalas\.github\.io\/schemasim\/schemasim\.browser\.js|https:\/\/cdn\.jsdelivr\.net\/npm\/schemasim@[^/']+\/dist\/schemasim\.browser\.js)'/g)) {
       for (const part of match[1]!.split(',')) {
         const name = part.trim().split(/\s+as\s+/)[0]!.replace(/^type\s+/, '');
         if (name) found.push({ file, from: match[2]!, name });
@@ -62,6 +62,20 @@ describe('imports shown in the documentation', () => {
       if (!(name in node)) missing.push(name);
     }
     expect(missing).toEqual([]);
+  });
+});
+
+describe('the release the documentation points to', () => {
+  const manifest = JSON.parse(read('package.json')) as { version: string; exports: Record<string, unknown> };
+  const pinned = PAGES.flatMap((file) => [...read(file).matchAll(/(?:cdn\.jsdelivr\.net|unpkg\.com)\/npm\/schemasim@([^/\s'"`<)]+)(\/[^\s'"`<)]*)?/g)].map((match) => ({ file, version: match[1]!, path: match[2] ?? '' })));
+
+  it('is named', () => {
+    expect(pinned.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it.each(pinned.map((entry) => [`${entry.file}: schemasim@${entry.version}${entry.path}`, entry] as const))('%s is the version in package.json, and a file the package holds', (_label, entry) => {
+    expect(entry.version).toBe(manifest.version);
+    if (entry.path) expect(Object.values(manifest.exports).map((target) => (typeof target === 'string' ? target : (target as { default: string }).default).replace(/^\./, ''))).toContain(entry.path);
   });
 });
 
