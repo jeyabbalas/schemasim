@@ -404,13 +404,16 @@ export class RecordPlan {
       const value = selection.value === undefined ? undefined : plan.coerce(selection.value);
       if (value !== undefined) {
         if (!plan.model.check(value)) {
-          // A formula left the range the schema allows: the record is not kept.
-          const diagnostics = gen.diagnostics;
-          diagnostics.count(diagnostics.outOfRange, plan.model.path);
-          if (!diagnostics.outOfRangeExamples.has(plan.model.path)) diagnostics.outOfRangeExamples.set(plan.model.path, value);
-          return false;
-        }
-        if (restricted.check(value) && this.assign(v, value, state)) return true;
+          // Where a rule in force leaves no substantive value anyway (the question did not apply),
+          // what the formula says does not matter: the schema decides below.
+          if (plan.tierTable(restricted, 'value').entries.length > 0) {
+            // A formula left the range the schema allows: the record is not kept.
+            const diagnostics = gen.diagnostics;
+            diagnostics.count(diagnostics.outOfRange, plan.model.path);
+            if (!diagnostics.outOfRangeExamples.has(plan.model.path)) diagnostics.outOfRangeExamples.set(plan.model.path, value);
+            return false;
+          }
+        } else if (restricted.check(value) && this.assign(v, value, state)) return true;
       }
       // Not computable, or a rule in force says otherwise: the schema decides.
       table = plan.fallbackTable(restricted, false, value === undefined);

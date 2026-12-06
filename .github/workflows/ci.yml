@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Typecheck, build and test (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [24, 26]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      # "npm ci" also builds the library (the "prepare" script).
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Build the demo site (checks every example specification)
+        run: node scripts/build-site.mjs
+      - name: Pack
+        if: matrix.node == 24
+        run: npm pack
+      - uses: actions/upload-artifact@v7
+        if: matrix.node == 24
+        with:
+          name: package
+          path: schemasim-*.tgz
+          retention-days: 7
+
+  package:
+    name: The packed library, installed (Node ${{ matrix.node }})
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+      - name: Install the tarball as a user would
+        run: npm install -g ./schemasim-*.tgz
+      - name: Command line
+        run: |
+          schemasim --version
+          schemasim describe examples/smoking-survey/smoking-survey.schema.json > /dev/null
+          schemasim check examples/smoking-survey/smoking-survey.schema.json -s examples/smoking-survey/smoking-survey.spec.json
+          schemasim simulate examples/cohort-followup/cohort-followup.schema.json -s examples/cohort-followup/cohort-followup.spec.json -n 20000 -o "$RUNNER_TEMP/cohort.parquet"
+          schemasim simulate examples/juniper-ridge/schemas -s examples/juniper-ridge/juniper-ridge.spec.json -n 2000 -o "$RUNNER_TEMP/juniper.csv"
+          test -s "$RUNNER_TEMP/cohort.parquet" && test -s "$RUNNER_TEMP/juniper.csv"
+      - name: Library
+        working-directory: ${{ runner.temp }}
+        run: |
+          npm init -y > /dev/null
+          npm install "$GITHUB_WORKSPACE"/schemasim-*.tgz
+          cat > try.mjs <<'JS'
+          import { createSimulator, check } from 'schemasim';
+          import { loadSchemas } from 'schemasim/node';
+          const schemas = await loadSchemas(process.argv[2]);
+          const report = check({ schemas, spec: { variables: { age: { mean: 47, sd: 16 } } }, records: 500 });
+          if (!report.ok) throw new Error('check failed');
+          const records = createSimulator({ schemas, seed: 1 }).records(100);
+          if (records.length !== 100) throw new Error('wrong number of records');
+          console.log('library ok:', Object.keys(records[0]).length, 'columns');
+          JS
+          node try.mjs "$GITHUB_WORKSPACE/examples/smoking-survey/smoking-survey.schema.json"

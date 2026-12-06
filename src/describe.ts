@@ -237,7 +237,7 @@ export function renderDescriptionText(description: SchemaDescription): string {
   const { rows } = description;
   const top = description.variables.filter((variable) => variable.depth === 0 && variable.isVariable).length;
   lines.push(
-    `${top} variables (${description.variables.length} with nested fields), ${description.rules.length} rules` +
+    `${top} variable${top === 1 ? '' : 's'}${description.variables.length > top ? ` (${description.variables.length} counting the fields of nested values)` : ''}, ${description.rules.length} rule${description.rules.length === 1 ? '' : 's'}` +
       (rows.min > 0 || rows.max !== null ? `; rows: ${rows.min} to ${rows.max ?? 'any number'}` : '') +
       (rows.unique ? '; rows must differ' : ''),
   );

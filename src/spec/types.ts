@@ -355,6 +355,8 @@ export interface MissingVariableSpec {
   as?: Level | Level[] | Record<string, number>;
   /** Leave the property out instead of writing a code (only where the schema allows that). */
   omit?: boolean;
+  /** A note for readers; ignored. */
+  note?: string;
 }
 
 export interface MissingSpec {
@@ -371,6 +373,13 @@ export interface LatentSpec extends DistributionSpec {
   values?: Level[] | Record<string, number>;
   value?: Level;
   formula?: string;
+  /**
+   * A regression model on other variables: `survival` (an event time with hazard ratios,
+   * before censoring), `linear`, `poisson`, `negbinomial` or `logistic` (giving 1 or 0).
+   * Start it with `baseline`, `intercept`, or `median`/`scale`; an overall figure
+   * (`prevalence`, `mean`) cannot be asked of a variable that is never observed.
+   */
+  model?: LogisticModel | LinearModel | CountModel | SurvivalModel;
   cases?: Array<LatentSpec & { when?: Condition }>;
   note?: string;
 }

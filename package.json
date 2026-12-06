@@ -26,7 +26,7 @@
     "csv"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "sideEffects": false,
   "main": "./dist/index.js",
@@ -59,12 +59,13 @@
   ],
   "scripts": {
     "build": "tsup && tsc -p tsconfig.build.json",
+    "build:spec-schema": "node scripts/build-spec-schema.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "check": "npm run typecheck && npm run build && npm test",
     "site": "npm run build && node scripts/build-site.mjs",
-    "prepack": "npm run build"
+    "prepare": "npm run build"
   },
   "dependencies": {
     "fflate": "^0.8.3",

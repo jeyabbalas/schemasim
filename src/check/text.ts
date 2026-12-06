@@ -40,7 +40,7 @@ function variableLines(variable: VariableReport, width: number): string[] {
   lines.push(`${variable.path}  —  ${tags}${variable.title ? `  —  ${variable.title}` : ''}`);
   if (variable.how !== 'schema' || variable.specified.length > 0) {
     lines.push(`  specified (${variable.how}): ${variable.specified.join('; ') || '—'}`);
-  } else {
+  } else if (!variable.countSpecified && !variable.missingSpecified) {
     lines.push('  specified: nothing — any value the schema allows');
   }
   if (variable.countSpecified) lines.push(`  entries: ${variable.countSpecified}`);

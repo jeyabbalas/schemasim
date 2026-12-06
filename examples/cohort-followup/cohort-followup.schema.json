@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/cohort-followup/cohort-followup.schema.json",
+  "title": "Cohort follow-up",
+  "description": "A made-up cohort followed for colorectal cancer: one row per participant, with baseline risk factors, the end of follow-up (date, time and reason), and a list of clinic visits. Enrolment ran from 2012 to 2015 and follow-up ended on 31 December 2022.",
+  "type": "array",
+  "minItems": 1,
+  "items": {
+    "type": "object",
+    "properties": {
+      "participant_id": {
+        "title": "Participant identifier",
+        "x-role": "primary key",
+        "type": "string",
+        "pattern": "^C[0-9]{6}$"
+      },
+      "entry_date": {
+        "title": "Date of entry into the cohort",
+        "description": "As YYYY-MM-DD. Enrolment ran from January 2012 to December 2015.",
+        "type": "string",
+        "pattern": "^201[2-5]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+      },
+      "age_at_entry": {
+        "title": "Age at entry",
+        "x-unit": "years",
+        "type": "integer",
+        "minimum": 45,
+        "maximum": 74
+      },
+      "sex": {
+        "title": "Sex",
+        "oneOf": [
+          { "const": 1, "title": "Male" },
+          { "const": 2, "title": "Female" }
+        ]
+      },
+      "smoking": {
+        "title": "Smoking at entry",
+        "oneOf": [
+          { "const": 0, "title": "Never" },
+          { "const": 1, "title": "Former" },
+          { "const": 2, "title": "Current" },
+          { "const": -999, "title": "Refused", "x-value-kind": "sentinel" }
+        ]
+      },
+      "diabetes": {
+        "title": "Diabetes at entry",
+        "oneOf": [
+          { "const": 0, "title": "No" },
+          { "const": 1, "title": "Yes" }
+        ]
+      },
+      "height_cm": {
+        "title": "Height at entry",
+        "description": "Measured at the entry examination, to the nearest millimetre.",
+        "x-unit": "cm",
+        "type": "number",
+        "minimum": 130,
+        "maximum": 210
+      },
+      "weight_kg": {
+        "title": "Weight at entry",
+        "description": "Measured at the entry examination, to the nearest 0.1 kg.",
+        "x-unit": "kg",
+        "anyOf": [
+          { "type": "number", "minimum": 35, "maximum": 200 },
+          { "type": "null", "title": "Missing (not measured)" }
+        ]
+      },
+      "bmi": {
+        "title": "Body mass index at entry",
+        "x-role": "derived measure",
+        "x-unit": "kg/m2",
+        "x-derivation": "weight_kg / (height_cm / 100)^2, to one decimal place",
+        "anyOf": [
+          { "type": "number", "minimum": 10, "maximum": 80 },
+          { "type": "null", "title": "Missing (weight not measured)" }
+        ]
+      },
+      "exit_date": {
+        "title": "Date follow-up ended",
+        "description": "Date of the colorectal cancer diagnosis, of death, of the last contact, or 31 December 2022, whichever came first. As YYYY-MM-DD.",
+        "type": "string",
+        "pattern": "^20(1[2-9]|2[0-2])-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+      },
+      "followup_years": {
+        "title": "Years of follow-up",
+        "x-role": "derived measure",
+        "x-unit": "years",
+        "x-derivation": "(exit_date - entry_date) in days / 365.25",
+        "type": "number",
+        "minimum": 0,
+        "maximum": 11
+      },
+      "exit_reason": {
+        "title": "Why follow-up ended",
+        "oneOf": [
+          { "const": 0, "title": "End of study (alive and cancer-free)" },
+          { "const": 1, "title": "Colorectal cancer diagnosed" },
+          { "const": 2, "title": "Died without colorectal cancer" },
+          { "const": 3, "title": "Lost to follow-up" }
+        ]
+      },
+      "stage": {
+        "title": "Stage at diagnosis",
+        "x-universe": "Participants diagnosed with colorectal cancer (exit_reason = 1)",
+        "oneOf": [
+          { "const": 1, "title": "Stage I" },
+          { "const": 2, "title": "Stage II" },
+          { "const": 3, "title": "Stage III" },
+          { "const": 4, "title": "Stage IV" },
+          { "const": -666, "title": "Not applicable (no colorectal cancer)", "x-value-kind": "sentinel" },
+          { "const": -555, "title": "Not available (not staged)", "x-value-kind": "sentinel" }
+        ]
+      },
+      "visits": {
+        "title": "Clinic visits during follow-up",
+        "description": "One entry per visit attended, in order. Visits were offered every two years.",
+        "type": "array",
+        "maxItems": 5,
+        "items": {
+          "type": "object",
+          "properties": {
+            "visit_number": {
+              "title": "Visit number",
+              "x-role": "entity key",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            "years_since_entry": {
+              "title": "Time of the visit",
+              "x-role": "time key",
+              "x-unit": "years since entry",
+              "type": "number",
+              "minimum": 0,
+              "maximum": 11
+            },
+            "weight_kg": {
+              "title": "Weight at the visit",
+              "description": "Measured at the clinic visit, to the nearest 0.1 kg.",
+              "x-unit": "kg",
+              "anyOf": [
+                { "type": "number", "minimum": 35, "maximum": 200 },
+                { "type": "null", "title": "Missing (not measured)" }
+              ]
+            },
+            "current_smoker": {
+              "title": "Smokes at the time of the visit",
+              "oneOf": [
+                { "const": 0, "title": "No" },
+                { "const": 1, "title": "Yes" }
+              ]
+            }
+          },
+          "required": ["visit_number", "years_since_entry", "weight_kg", "current_smoker"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "participant_id",
+      "entry_date",
+      "age_at_entry",
+      "sex",
+      "smoking",
+      "diabetes",
+      "height_cm",
+      "weight_kg",
+      "bmi",
+      "exit_date",
+      "followup_years",
+      "exit_reason",
+      "stage",
+      "visits"
+    ],
+    "additionalProperties": false,
+    "allOf": [
+      {
+        "$comment": "Skip pattern R1: participants without a colorectal cancer diagnosis (exit_reason = 0, 2 or 3) have no stage, so stage is -666.",
+        "if": { "required": ["exit_reason"], "properties": { "exit_reason": { "enum": [0, 2, 3] } } },
+        "then": { "properties": { "stage": { "const": -666 } } }
+      },
+      {
+        "$comment": "Applicability R1: participants diagnosed with colorectal cancer (exit_reason = 1) have a stage or the not-available code, so stage is never -666.",
+        "if": { "required": ["exit_reason"], "properties": { "exit_reason": { "const": 1 } } },
+        "then": { "properties": { "stage": { "not": { "const": -666 } } } }
+      },
+      {
+        "$comment": "Anthropometry routing R2: when weight was not measured (weight_kg is null), bmi cannot be derived and is null.",
+        "if": { "required": ["weight_kg"], "properties": { "weight_kg": { "type": "null" } } },
+        "then": { "properties": { "bmi": { "type": "null" } } }
+      },
+      {
+        "$comment": "Anthropometry routing R3: when weight was measured, bmi was derived and is never null.",
+        "if": { "required": ["weight_kg"], "properties": { "weight_kg": { "type": "number" } } },
+        "then": { "properties": { "bmi": { "type": "number" } } }
+      }
+    ]
+  }
+}

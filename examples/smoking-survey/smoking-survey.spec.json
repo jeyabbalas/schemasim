@@ -1,0 +1,53 @@
+{
+  "$schema": "https://jeyabbalas.github.io/schemasim/spec.schema.json",
+  "description": "Smoking survey: a Table 1's worth of marginals, one model with odds ratios, three derived variables and a little missing data.",
+  "records": 2000,
+  "seed": 7,
+  "variables": {
+    "age": { "mean": 47, "sd": 16 },
+    "sex": { "probabilities": { "Male": 0.48, "Female": 0.52 } },
+    "education": { "probabilities": { "1": 0.14, "2": 0.33, "3": 0.27, "4": 0.25, "Refused": 0.01 } },
+    "ever_smoked": {
+      "note": "41% ever-smokers overall; more among men, fewer among graduates. 1% refuse.",
+      "probabilities": { "Refused": 0.01 },
+      "model": {
+        "type": "logistic",
+        "prevalence": 0.41,
+        "terms": [
+          { "variable": "sex", "level": "Male", "oddsRatio": 1.5 },
+          { "variable": "education", "level": "University degree", "oddsRatio": 0.55 }
+        ]
+      }
+    },
+    "smoking_status": {
+      "note": "Among ever-smokers (the skip pattern sees to the others): the older, the more have quit.",
+      "cases": [
+        { "when": { "age": { "max": 39 } }, "probabilities": { "Current smoker": 0.55, "Former smoker": 0.44, "Refused": 0.01 } },
+        { "when": { "age": { "min": 40, "max": 59 } }, "probabilities": { "Current smoker": 0.38, "Former smoker": 0.61, "Refused": 0.01 } },
+        { "probabilities": { "Current smoker": 0.2, "Former smoker": 0.79, "Refused": 0.01 } }
+      ]
+    },
+    "age_started": {
+      "note": "Nobody started later than the age they have now.",
+      "formula": "min(age, round(started_at))"
+    },
+    "cigarettes_per_day": { "probabilities": { "Don't know": 0.03, "Refused": 0.01 }, "median": 12, "iqr": [7, 20] },
+    "years_since_quit": {
+      "note": "Somewhere between starting and now. Uses the latent starting age, so it stays known when age_started is reported as 'don't know'.",
+      "formula": "round((age - min(age, started_at)) * quit_fraction)"
+    },
+    "pack_years": {
+      "note": "Computed from the values as reported, so it is 'not available' whenever one of them is a missing code.",
+      "formula": "round(cigarettes_per_day / 20 * (age - age_started - coalesce(years_since_quit, 0)), 1)"
+    }
+  },
+  "latent": {
+    "started_at": { "note": "Age at starting, before it is capped at the current age.", "dist": "lognormal", "median": 17, "iqr": [15, 20], "min": 8, "max": 70 },
+    "quit_fraction": { "note": "Where between starting and now the quitting lies, as a fraction.", "dist": "beta", "alpha": 1.5, "beta": 2.5 }
+  },
+  "missing": {
+    "variables": {
+      "age_started": { "rate": 0.02 }
+    }
+  }
+}

@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/smoking-survey/smoking-survey.schema.json",
+  "title": "Smoking survey",
+  "description": "A made-up ten-variable survey, small enough to read in a minute: one row per respondent, two stacked skip patterns, and special codes for 'not applicable', 'don't know' and 'refused'.",
+  "type": "array",
+  "minItems": 1,
+  "items": {
+    "type": "object",
+    "properties": {
+      "respondent_id": {
+        "title": "Respondent identifier",
+        "x-role": "primary key",
+        "type": "string",
+        "pattern": "^R[0-9]{5}$"
+      },
+      "age": {
+        "title": "Age at interview",
+        "x-unit": "years",
+        "type": "integer",
+        "minimum": 18,
+        "maximum": 89
+      },
+      "sex": {
+        "title": "Sex",
+        "oneOf": [
+          { "const": 1, "title": "Male" },
+          { "const": 2, "title": "Female" }
+        ]
+      },
+      "education": {
+        "title": "Highest level of education",
+        "oneOf": [
+          { "const": 1, "title": "Less than secondary" },
+          { "const": 2, "title": "Secondary" },
+          { "const": 3, "title": "Vocational or some college" },
+          { "const": 4, "title": "University degree" },
+          { "const": -999, "title": "Refused", "x-value-kind": "sentinel" }
+        ]
+      },
+      "ever_smoked": {
+        "title": "Ever smoked 100 cigarettes",
+        "description": "Q1: 'Have you smoked at least 100 cigarettes in your entire life?'",
+        "oneOf": [
+          { "const": 0, "title": "No" },
+          { "const": 1, "title": "Yes" },
+          { "const": -999, "title": "Refused", "x-value-kind": "sentinel" }
+        ]
+      },
+      "smoking_status": {
+        "title": "Smokes now",
+        "description": "Q2: 'Do you smoke cigarettes now?'",
+        "x-universe": "Ever-smokers (ever_smoked = 1)",
+        "oneOf": [
+          { "const": 1, "title": "Current smoker" },
+          { "const": 2, "title": "Former smoker" },
+          { "const": -666, "title": "Not applicable (skipped by design)", "x-value-kind": "sentinel" },
+          { "const": -999, "title": "Refused", "x-value-kind": "sentinel" }
+        ]
+      },
+      "age_started": {
+        "title": "Age started smoking",
+        "description": "Q3: 'How old were you when you started smoking regularly?'",
+        "x-unit": "years",
+        "x-universe": "Ever-smokers (ever_smoked = 1)",
+        "anyOf": [
+          { "type": "integer", "minimum": 8, "maximum": 70 },
+          { "const": -666, "title": "Not applicable (skipped by design)", "x-value-kind": "sentinel" },
+          { "const": -888, "title": "Don't know", "x-value-kind": "sentinel" }
+        ]
+      },
+      "cigarettes_per_day": {
+        "title": "Cigarettes per day",
+        "description": "Q4: 'On average, how many cigarettes do (did) you smoke a day?'",
+        "x-unit": "cigarettes per day",
+        "x-universe": "Ever-smokers (ever_smoked = 1)",
+        "anyOf": [
+          { "type": "integer", "minimum": 1, "maximum": 80 },
+          { "const": -666, "title": "Not applicable (skipped by design)", "x-value-kind": "sentinel" },
+          { "const": -888, "title": "Don't know", "x-value-kind": "sentinel" },
+          { "const": -999, "title": "Refused", "x-value-kind": "sentinel" }
+        ]
+      },
+      "years_since_quit": {
+        "title": "Years since quitting",
+        "description": "Q5: 'How many years ago did you stop smoking?'",
+        "x-unit": "years",
+        "x-universe": "Former smokers (smoking_status = 2)",
+        "anyOf": [
+          { "type": "integer", "minimum": 0, "maximum": 75 },
+          { "const": -666, "title": "Not applicable (skipped by design)", "x-value-kind": "sentinel" },
+          { "const": -888, "title": "Don't know", "x-value-kind": "sentinel" }
+        ]
+      },
+      "pack_years": {
+        "title": "Pack-years of smoking",
+        "description": "Derived. Zero for never-smokers; not available (-555) when an input is missing.",
+        "x-role": "derived measure",
+        "x-unit": "pack-years",
+        "x-derivation": "cigarettes_per_day / 20 x years smoked, where years smoked = age - age_started for current smokers and age - age_started - years_since_quit for former smokers",
+        "anyOf": [
+          { "type": "number", "minimum": 0, "maximum": 300 },
+          { "const": -555, "title": "Not available (an input is missing)", "x-value-kind": "sentinel" }
+        ]
+      }
+    },
+    "required": [
+      "respondent_id",
+      "age",
+      "sex",
+      "education",
+      "ever_smoked",
+      "smoking_status",
+      "age_started",
+      "cigarettes_per_day",
+      "years_since_quit",
+      "pack_years"
+    ],
+    "additionalProperties": false,
+    "allOf": [
+      {
+        "$comment": "Skip pattern R1: respondents who never smoked (ever_smoked = 0) or refused Q1 (-999) skip Q2 to Q5.",
+        "if": { "required": ["ever_smoked"], "properties": { "ever_smoked": { "enum": [0, -999] } } },
+        "then": {
+          "properties": {
+            "smoking_status": { "const": -666 },
+            "age_started": { "const": -666 },
+            "cigarettes_per_day": { "const": -666 },
+            "years_since_quit": { "const": -666 }
+          }
+        }
+      },
+      {
+        "$comment": "Applicability R1: ever-smokers (ever_smoked = 1) were asked Q2 to Q4, so these never hold -666.",
+        "if": { "required": ["ever_smoked"], "properties": { "ever_smoked": { "const": 1 } } },
+        "then": {
+          "properties": {
+            "smoking_status": { "not": { "const": -666 } },
+            "age_started": { "not": { "const": -666 } },
+            "cigarettes_per_day": { "not": { "const": -666 } }
+          }
+        }
+      },
+      {
+        "$comment": "Skip pattern R2: current smokers (smoking_status = 1) and those who refused Q2 (-999) skip Q5.",
+        "if": { "required": ["smoking_status"], "properties": { "smoking_status": { "enum": [1, -999] } } },
+        "then": { "properties": { "years_since_quit": { "const": -666 } } }
+      },
+      {
+        "$comment": "Applicability R2: former smokers (smoking_status = 2) were asked Q5, so it never holds -666.",
+        "if": { "required": ["smoking_status"], "properties": { "smoking_status": { "const": 2 } } },
+        "then": { "properties": { "years_since_quit": { "not": { "const": -666 } } } }
+      },
+      {
+        "$comment": "Smoking routing R3: never-smokers (ever_smoked = 0) have no exposure, so pack_years is 0.",
+        "if": { "required": ["ever_smoked"], "properties": { "ever_smoked": { "const": 0 } } },
+        "then": { "properties": { "pack_years": { "const": 0 } } }
+      },
+      {
+        "$comment": "Smoking routing R4: when Q1 was refused (ever_smoked = -999), pack_years cannot be derived and is -555.",
+        "if": { "required": ["ever_smoked"], "properties": { "ever_smoked": { "const": -999 } } },
+        "then": { "properties": { "pack_years": { "const": -555 } } }
+      }
+    ]
+  }
+}

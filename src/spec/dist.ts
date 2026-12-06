@@ -212,6 +212,9 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
   let dist: Distribution;
   let label: string;
   let boundsAreParameters = false;
+  // In labels, a place on the scale of a date variable reads as a date; a spread reads in days.
+  const at = (x: number): string => (ctx.date && Number.isFinite(x) ? new Date(Math.round(x) * 86_400_000).toISOString().slice(0, 10) : round(x));
+  const days = ctx.date ? ' days' : '';
   try {
     switch (family) {
       case 'normal': {
@@ -223,7 +226,7 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
         } else if (median !== undefined && sd !== undefined) {
           dist = normal(median, sd);
         } else return need('mean and sd, or median and iqr');
-        label = `normal (mean ${round(dist.mean)}, sd ${round(dist.sd)})`;
+        label = `normal (mean ${at(dist.mean)}, sd ${round(dist.sd)}${days})`;
         break;
       }
       case 'lognormal': {
@@ -244,7 +247,7 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
       case 'uniform': {
         if (lower === undefined || upper === undefined) return need('min and max (the schema leaves the range open)');
         dist = uniform(lower, upper);
-        label = `uniform (${round(lower)} to ${round(upper)})`;
+        label = `uniform (${at(lower)} to ${at(upper)})`;
         boundsAreParameters = true;
         break;
       }
@@ -254,7 +257,7 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
         const peak = mode ?? mean ?? median;
         if (peak === undefined) return need('mode (the most likely value)');
         dist = family === 'pert' ? pert(lower, peak, upper) : triangular(lower, peak, upper);
-        label = `${family} (${round(lower)} to ${round(upper)}, most likely ${round(peak)})`;
+        label = `${family} (${at(lower)} to ${at(upper)}, most likely ${at(peak)})`;
         boundsAreParameters = true;
         break;
       }
@@ -289,7 +292,7 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
           const p = betaFromMeanSd(mean, sd, from, to);
           dist = beta(p.alpha, p.beta, p.min, p.max);
         } else return need('alpha and beta, or mean and sd');
-        label = `beta on ${round(from)} to ${round(to)} (mean ${round(dist.mean)}, sd ${round(dist.sd)})`;
+        label = `beta on ${at(from)} to ${at(to)} (mean ${at(dist.mean)}, sd ${round(dist.sd)}${days})`;
         boundsAreParameters = true;
         break;
       }
@@ -310,14 +313,14 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
         const location = mean ?? median;
         if (location === undefined || scale === undefined) return need('mean and sd (or scale)');
         dist = logistic(location, scale);
-        label = `logistic (mean ${round(dist.mean)}, sd ${round(dist.sd)})`;
+        label = `logistic (mean ${at(dist.mean)}, sd ${round(dist.sd)}${days})`;
         break;
       }
       case 't': {
         const df = number('df');
         if (df === undefined) return need('df (degrees of freedom)');
         dist = studentT(df, mean ?? median ?? 0, number('scale') ?? sd ?? 1);
-        label = `t (${round(df)} degrees of freedom, centre ${round(mean ?? median ?? 0)})`;
+        label = `t (${round(df)} degrees of freedom, centre ${at(mean ?? median ?? 0)})`;
         break;
       }
       case 'poisson': {
@@ -369,7 +372,7 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
         });
         if (failed) return undefined;
         dist = histogram(bins);
-        label = `histogram (${bins.length} bins, ${round(dist.min)} to ${round(dist.max)})`;
+        label = `histogram (${bins.length} bins, ${at(dist.min)} to ${at(dist.max)})`;
         boundsAreParameters = true;
         break;
       }
@@ -399,7 +402,7 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
         const closeLow = lower !== undefined && lower < first[1] ? lower : first[1] - spread * (first[0] > 0 ? Math.max(first[0] * 2, 0.1) : 0);
         const closeHigh = upper !== undefined && upper > last[1] ? upper : last[1] + spread * (last[0] < 1 ? Math.max((1 - last[0]) * 2, 0.1) : 0);
         dist = fromQuantiles(points, closeLow, closeHigh);
-        label = `quantiles (${points.length} points, ${round(dist.min)} to ${round(dist.max)})`;
+        label = `quantiles (${points.length} points, ${at(dist.min)} to ${at(dist.max)})`;
         boundsAreParameters = true;
         break;
       }

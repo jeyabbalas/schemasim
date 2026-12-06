@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>schemasim — simulate valid datasets from a JSON Schema</title>
+    <meta
+      name="description"
+      content="schemasim simulates valid tabular datasets from a JSON Schema and optional summary statistics: skip patterns, special codes, nested longitudinal values and missing data included. Try it in the browser."
+    />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23257de0'/%3E%3Cg fill='%23fff'%3E%3Crect x='7' y='17' width='4' height='8' rx='1'/%3E%3Crect x='14' y='9' width='4' height='16' rx='1'/%3E%3Crect x='21' y='13' width='4' height='12' rx='1'/%3E%3C/g%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <a class="skip" href="#workbench">Skip to the demo</a>
+    <header class="top">
+      <div class="wrap bar">
+        <a class="brand" href="./">
+          <svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true">
+            <rect width="32" height="32" rx="7" fill="var(--value)" />
+            <g fill="#fff">
+              <rect x="7" y="17" width="4" height="8" rx="1" />
+              <rect x="14" y="9" width="4" height="16" rx="1" />
+              <rect x="21" y="13" width="4" height="12" rx="1" />
+            </g>
+          </svg>
+          <span>schemasim</span>
+        </a>
+        <nav aria-label="Site">
+          <a href="#workbench">Demo</a>
+          <a href="#use">Install</a>
+          <a href="https://github.com/jeyabbalas/schemasim/blob/main/docs/guide.md">Guide</a>
+          <a href="https://github.com/jeyabbalas/schemasim/blob/main/docs/specification.md">Specification reference</a>
+          <a href="https://github.com/jeyabbalas/schemasim">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero wrap">
+        <h1>Simulate a valid dataset from its JSON Schema</h1>
+        <p class="lede">
+          schemasim reads the JSON Schema that describes a table (its variables, code lists, skip patterns, special codes and nested
+          values) and writes data that satisfy it. Add what you know, such as the figures of a Table 1, a few odds ratios or how much is
+          missing, and the data follow that too.
+        </p>
+        <p class="lede small">
+          Everything on this page runs in your browser. Nothing you load or type here is sent anywhere, and every value produced is made
+          up.
+        </p>
+      </section>
+
+      <div class="wrap" id="workbench">
+        <!-- ------------------------------------------------------------------ 1 -->
+        <section class="step" aria-labelledby="h-schema">
+          <header class="step-head">
+            <span class="num" aria-hidden="true">1</span>
+            <div>
+              <h2 id="h-schema">The schema</h2>
+              <p class="sub">A JSON Schema (draft 2020-12) describing the table as an array of records. Pick an example or load your own files.</p>
+            </div>
+          </header>
+
+          <div class="examples" id="examples" role="radiogroup" aria-label="Schema to simulate"></div>
+
+          <div class="panel" id="own-panel" hidden>
+            <div class="drop" id="drop">
+              <p><strong>Drop your schema files here</strong>, or</p>
+              <p class="row-buttons">
+                <label class="btn">Choose files…<input type="file" id="pick-files" accept=".json,application/json" multiple hidden /></label>
+                <label class="btn">Choose a folder…<input type="file" id="pick-folder" webkitdirectory hidden /></label>
+                <button class="btn" type="button" id="paste-new">Paste a schema</button>
+              </p>
+              <p class="sub">Load the index schema together with every file it refers to. Files stay on this computer.</p>
+            </div>
+          </div>
+
+          <div class="status" id="schema-status" role="status" aria-live="polite"></div>
+
+          <details class="fold" id="schema-files">
+            <summary>Schema files <span class="count" id="file-count"></span></summary>
+            <div class="editor-head">
+              <label class="inline">File <select id="file-select"></select></label>
+              <span class="sub" id="file-note">Edits apply at once.</span>
+            </div>
+            <textarea class="code" id="schema-text" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Schema file"></textarea>
+          </details>
+
+          <details class="fold" id="variables-fold">
+            <summary>What schemasim reads from it <span class="count" id="variable-count"></span></summary>
+            <div class="editor-head">
+              <input type="search" id="variable-filter" placeholder="Filter variables…" aria-label="Filter variables" />
+              <span class="legend">
+                <span><i class="sw value"></i>answer or measurement</span>
+                <span><i class="sw na"></i>not applicable</span>
+                <span><i class="sw missing"></i>missing</span>
+              </span>
+            </div>
+            <div class="table-scroll" id="variables"></div>
+            <h3 class="minor" id="rules-title"></h3>
+            <div class="table-scroll short" id="rules"></div>
+          </details>
+        </section>
+
+        <!-- ------------------------------------------------------------------ 2 -->
+        <section class="step" aria-labelledby="h-spec">
+          <header class="step-head">
+            <span class="num" aria-hidden="true">2</span>
+            <div>
+              <h2 id="h-spec">What you know about the data <span class="optional">optional</span></h2>
+              <p class="sub">
+                A specification: marginal distributions, conditional distributions, models, formulas, correlations, missing data. Leave it
+                empty and every value is drawn evenly from what the schema allows.
+              </p>
+            </div>
+          </header>
+
+          <div class="spec-grid">
+            <div>
+              <div class="editor-head">
+                <div class="seg" role="group" aria-label="Starting point">
+                  <button class="btn" type="button" id="spec-example">Example specification</button>
+                  <button class="btn" type="button" id="spec-template">Template with every default</button>
+                  <button class="btn" type="button" id="spec-empty">Empty</button>
+                </div>
+                <button class="btn quiet" type="button" id="spec-format">Tidy</button>
+              </div>
+              <textarea class="code tall" id="spec-text" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Specification (JSON)"></textarea>
+              <div class="status" id="spec-status" role="status" aria-live="polite"></div>
+              <ul class="issues" id="spec-issues"></ul>
+            </div>
+            <aside class="cheat" aria-label="Specification cheat sheet">
+              <h3>Cheat sheet</h3>
+              <dl>
+                <dt>A coded variable</dt>
+                <dd><code>"sex": { "probabilities": { "Male": 0.48, "Female": 0.52 } }</code></dd>
+                <dt>A measurement</dt>
+                <dd><code>"age": { "mean": 56, "sd": 11 }</code><br /><code>"crp": { "median": 1.4, "iqr": [0.7, 3.1] }</code></dd>
+                <dt>A special code</dt>
+                <dd><code>"cigs": { "probabilities": { "-999": 0.02 }, "mean": 14, "sd": 8 }</code></dd>
+                <dt>By group</dt>
+                <dd><code>"height": { "cases": [ { "when": { "sex": "Male" }, "mean": 176, "sd": 7 }, { "mean": 163, "sd": 6.5 } ] }</code></dd>
+                <dt>Derived</dt>
+                <dd><code>"bmi": { "formula": "weight / (height / 100) ^ 2" }</code></dd>
+                <dt>An outcome with odds ratios</dt>
+                <dd><code>"case": { "model": { "type": "logistic", "prevalence": 0.1, "terms": [ { "variable": "smoker", "level": "Yes", "oddsRatio": 2.5 } ] } }</code></dd>
+                <dt>Missing data</dt>
+                <dd><code>"missing": { "variables": { "income": { "rate": 0.05 } } }</code></dd>
+              </dl>
+              <p class="sub">
+                Levels are named by value or by label. A rule of the schema always wins: probabilities describe the records a question
+                applies to. <a href="https://github.com/jeyabbalas/schemasim/blob/main/docs/specification.md">Full reference</a>
+              </p>
+            </aside>
+          </div>
+        </section>
+
+        <!-- ------------------------------------------------------------------ 3 -->
+        <section class="step" aria-labelledby="h-check">
+          <header class="step-head">
+            <span class="num" aria-hidden="true">3</span>
+            <div>
+              <h2 id="h-check">Check it before you simulate</h2>
+              <p class="sub">
+                A pilot sample is simulated and set against the specification, variable by variable: what you asked for, what came out,
+                and where a rule of the schema stepped in.
+              </p>
+            </div>
+          </header>
+          <div class="controls">
+            <label class="inline">Pilot records <input type="number" id="pilot-records" min="100" max="50000" step="100" value="2000" /></label>
+            <button class="btn primary" type="button" id="run-check">Check the specification</button>
+            <button class="btn quiet" type="button" id="open-report" hidden>Open the report in a new tab</button>
+            <button class="btn quiet" type="button" id="save-report" hidden>Download it</button>
+          </div>
+          <div class="status" id="check-status" role="status" aria-live="polite"></div>
+          <iframe id="report" title="Check report" sandbox="allow-scripts" hidden></iframe>
+        </section>
+
+        <!-- ------------------------------------------------------------------ 4 -->
+        <section class="step" aria-labelledby="h-sim">
+          <header class="step-head">
+            <span class="num" aria-hidden="true">4</span>
+            <div>
+              <h2 id="h-sim">Simulate</h2>
+              <p class="sub">Every record is validated against the schema before it is written. The same seed gives the same data.</p>
+            </div>
+          </header>
+          <div class="controls">
+            <label class="inline">Records <input type="number" id="sim-records" min="1" max="200000" step="100" value="1000" /></label>
+            <label class="inline">Seed <input type="text" id="sim-seed" size="8" inputmode="numeric" aria-describedby="seed-note" /></label>
+            <button class="btn primary" type="button" id="run-sim">Simulate</button>
+            <button class="btn quiet" type="button" id="cancel" hidden>Stop</button>
+            <span class="sub" id="seed-note">Leave the seed empty to use the specification's.</span>
+          </div>
+          <div class="progress" id="progress" hidden><div class="fill" id="progress-fill"></div></div>
+          <div class="status" id="sim-status" role="status" aria-live="polite"></div>
+
+          <div id="result" hidden>
+            <div class="tiles" id="tiles"></div>
+            <div class="downloads">
+              <span class="sub">Download as</span>
+              <button class="btn" type="button" data-format="json">JSON</button>
+              <button class="btn" type="button" data-format="csv">CSV</button>
+              <button class="btn" type="button" data-format="tsv">TSV</button>
+              <button class="btn" type="button" data-format="xlsx">Excel</button>
+              <button class="btn" type="button" data-format="parquet">Parquet</button>
+              <span class="sub" id="download-note"></span>
+            </div>
+            <div class="grid-host" id="grid-host">
+              <div id="grid"></div>
+            </div>
+            <p class="sub" id="grid-note"></p>
+          </div>
+        </section>
+
+        <!-- ------------------------------------------------------------------ use -->
+        <section class="step plain" id="use" aria-labelledby="h-use">
+          <header class="step-head">
+            <div>
+              <h2 id="h-use">Use it on your own computer</h2>
+              <p class="sub">The browser suits small tables. For large ones, the command line writes Parquet in parallel without holding the table in memory.</p>
+            </div>
+          </header>
+          <div class="use-grid">
+            <div>
+              <h3>Command line</h3>
+              <pre><code># not yet on npm: this installs from GitHub and builds it
+npm install -g github:jeyabbalas/schemasim
+
+# what the schema says, and what would happen by default
+schemasim describe schemas/
+
+# a starting specification that spells out every default
+schemasim init schemas/ -o study.spec.json
+
+# check it: a report of asked against simulated
+schemasim check schemas/ -s study.spec.json --html report.html
+
+# simulate: JSON, CSV, TSV, Excel or Parquet
+schemasim simulate schemas/ -s study.spec.json -n 5000 -o data.csv
+schemasim simulate schemas/ -s study.spec.json -n 5000000 -o data.parquet --parts 8</code></pre>
+            </div>
+            <div>
+              <h3>JavaScript and TypeScript</h3>
+              <pre><code>// npm install github:jeyabbalas/schemasim
+import { createSimulator, check, renderReportText } from 'schemasim';
+
+const schemas = [{ uri: 'survey.schema.json', schema }];
+const spec = { variables: { age: { mean: 47, sd: 16 } } };
+
+console.log(renderReportText(check({ schemas, spec })));
+
+const simulator = createSimulator({ schemas, spec, seed: 7 });
+const records = simulator.records(1000);        // an array of objects
+const csv = await simulator.encode('csv');      // the bytes of a file</code></pre>
+              <p class="sub">
+                In Node.js, <code>schemasim/node</code> adds <code>loadSchemas()</code>, <code>simulateToFile()</code> and
+                <code>simulateToParts()</code>. In a page without a build step, import
+                <code>https://jeyabbalas.github.io/schemasim/schemasim.browser.js</code>, the single file this demo runs on.
+              </p>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <footer class="foot">
+      <div class="wrap">
+        <p>
+          schemasim is open source under the MIT licence. The table is shown with
+          <a href="https://github.com/jeyabbalas/data-table">data-table</a>; schemas in the house style of
+          <a href="https://github.com/jeyabbalas/skills">schemify</a> work best.
+        </p>
+        <p class="sub">
+          Simulated data are for testing pipelines, teaching, and planning analyses. They carry only what you put in: they are no
+          substitute for the real data and say nothing about real people.
+        </p>
+      </div>
+    </footer>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

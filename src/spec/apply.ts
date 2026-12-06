@@ -95,8 +95,8 @@ const VALUE_KEYS = ['probabilities', 'weights', 'values', 'value', 'formula', 'm
 const VARIABLE_KEYS = [...VALUE_KEYS, 'decimals', 'present', 'unique', 'sequence', 'ascending', 'count', 'include', 'note'];
 const CASE_KEYS = [...VALUE_KEYS.filter((key) => key !== 'cases'), 'when', 'note'];
 const COUNT_KEYS = ['probabilities', 'equals', 'formula', 'cases', 'when', ...distributionKeys()];
-const LATENT_KEYS = ['probabilities', 'values', 'value', 'formula', 'cases', 'when', 'note', ...distributionKeys()];
-const MISSING_KEYS = ['rate', 'cases', 'model', 'as', 'omit'];
+const LATENT_KEYS = ['probabilities', 'values', 'value', 'formula', 'model', 'cases', 'when', 'note', ...distributionKeys()];
+const MISSING_KEYS = ['rate', 'cases', 'model', 'as', 'omit', 'note'];
 const MODEL_TYPES = ['logistic', 'ordinal', 'multinomial', 'linear', 'poisson', 'negbinomial', 'survival'];
 
 function checkKeys(value: object, allowed: readonly string[], where: string, issues: Issues): void {
@@ -309,6 +309,22 @@ class Applier {
     if (exclusive.length > 1) {
       issues.error(where, 'conflict', `"${exclusive.join('" and "')}" cannot be combined.`);
       return undefined;
+    }
+    // A formula or a fixed value decides alone: levels or a distribution written beside it would be ignored, so say so.
+    const decides = entry.formula !== undefined ? 'formula' : entry.value !== undefined ? 'value' : undefined;
+    if (decides !== undefined) {
+      const beside = ['probabilities', 'weights', 'values', ...distributionKeys()].filter((key) => (entry as Record<string, unknown>)[key] !== undefined);
+      if (beside.length > 0) {
+        issues.error(
+          where,
+          'conflict',
+          `"${decides}" decides the value of ${target.path} by itself, so "${beside.join('", "')}" beside it would have no effect.`,
+          decides === 'formula'
+            ? `To let a share of records hold a missing code instead of the computed value, use "missing": { "variables": { "${target.path}": { "rate": 0.02 } } } (with "as" to choose the code); to compute it for some records only, use "cases".`
+            : 'Remove one of them, or use "cases" to say which applies when.',
+        );
+        return undefined;
+      }
     }
     if (entry.formula !== undefined) return this.compileFormulaEntry(target, entry.formula, `${where}.formula`, site);
     if (entry.model !== undefined) return this.compileModel(target, entry, entry.model, `${where}.model`, site);
@@ -970,6 +986,7 @@ class Applier {
       const evaluate = this.formula(spec.formula, `${where}.formula`, site);
       return evaluate ? (frame) => evaluate(frame) as Json | undefined : undefined;
     }
+    if (spec.model !== undefined) return this.compileLatentModel(spec.model, `${where}.model`, site);
     const table = spec.values ?? spec.probabilities;
     if (table !== undefined) {
       const choices = freeChoices(table);
@@ -999,6 +1016,104 @@ class Applier {
       return undefined;
     }
     return (_frame, gen) => truncated.quantile(gen.rng.next());
+  }
+
+  /**
+   * A model for a latent variable: an unobserved event time with hazard ratios, an unmeasured
+   * trait that depends on measured ones. No schema bounds the value, so nothing is truncated;
+   * and since nothing of it is written out, there is no overall figure to fit it to.
+   */
+  private compileLatentModel(model: ModelSpec, where: string, site: Site): ((frame: Frame, gen: Gen) => Json | undefined) | undefined {
+    const { issues } = this;
+    const types = ['logistic', 'linear', 'poisson', 'negbinomial', 'survival'];
+    if (!isObject(model as unknown as Json) || !types.includes(model.type)) {
+      issues.error(`${where}.type`, 'bad-model', `A model for a latent variable needs a "type": ${types.join(', ')}.`);
+      return undefined;
+    }
+    const positive = (key: string, value: unknown): value is number => {
+      if (typeof value === 'number' && value > 0 && Number.isFinite(value)) return true;
+      issues.error(`${where}.${key}`, 'bad-model', `${key} must be a positive number.`);
+      return false;
+    };
+    const start = (keys: readonly string[], what: string): { key: string; value: number } | undefined => {
+      const record = model as unknown as Record<string, unknown>;
+      if (record.prevalence !== undefined || record.mean !== undefined) {
+        issues.error(where, 'bad-model', `An overall figure ("${record.prevalence !== undefined ? 'prevalence' : 'mean'}") cannot be asked of a latent variable; give ${what}.`);
+        return undefined;
+      }
+      const given = keys.filter((key) => record[key] !== undefined);
+      if (given.length !== 1 || typeof record[given[0]!] !== 'number' || !Number.isFinite(record[given[0]!] as number)) {
+        issues.error(where, 'bad-model', `The model needs ${what}.`);
+        return undefined;
+      }
+      return { key: given[0]!, value: record[given[0]!] as number };
+    };
+
+    if (model.type === 'logistic') {
+      checkKeys(model, ['type', 'baseline', 'intercept', 'prevalence', 'terms'], where, issues);
+      const from = start(['baseline', 'intercept'], '"baseline" (probability in the reference group) or "intercept"');
+      if (!from) return undefined;
+      if (from.key === 'baseline' && !(from.value > 0 && from.value < 1)) {
+        issues.error(`${where}.baseline`, 'bad-model', 'baseline must be a probability strictly between 0 and 1.');
+        return undefined;
+      }
+      const intercept = from.key === 'baseline' ? logit(from.value) : from.value;
+      const terms = compileTerms(site, model.terms, `${where}.terms`, 'oddsRatio');
+      return (frame, gen) => (gen.rng.next() < expit(intercept + terms.predictor(frame)) ? 1 : 0);
+    }
+    if (model.type === 'linear') {
+      checkKeys(model, ['type', 'intercept', 'baseline', 'mean', 'terms', 'sd', 'link'], where, issues);
+      if (model.link !== undefined && model.link !== 'identity' && model.link !== 'log') {
+        issues.error(`${where}.link`, 'bad-model', 'link is "identity" or "log".');
+        return undefined;
+      }
+      const log = model.link === 'log';
+      if (!positive('sd', model.sd)) return undefined;
+      const sd = model.sd;
+      const from = start(['intercept', 'baseline'], '"intercept" (or, with a log link, "baseline": the median in the reference group)');
+      if (!from) return undefined;
+      if (log && from.key === 'baseline' && !(from.value > 0)) {
+        issues.error(`${where}.baseline`, 'bad-model', 'With a log link, baseline must be positive.');
+        return undefined;
+      }
+      const intercept = log && from.key === 'baseline' ? Math.log(from.value) : from.value;
+      const terms = compileTerms(site, model.terms, `${where}.terms`, log ? 'ratio' : 'beta');
+      return (frame, gen) => {
+        const mu = intercept + terms.predictor(frame);
+        return (log ? lognormal(mu, sd) : normal(mu, sd)).quantile(gen.rng.next());
+      };
+    }
+    if (model.type === 'poisson' || model.type === 'negbinomial') {
+      checkKeys(model, ['type', 'baseline', 'intercept', 'mean', 'terms', 'dispersion'], where, issues);
+      const from = start(['baseline', 'intercept'], '"baseline" (mean count in the reference group) or "intercept"');
+      if (!from) return undefined;
+      if (from.key === 'baseline' && !positive('baseline', from.value)) return undefined;
+      let size: number | undefined;
+      if (model.type === 'negbinomial') {
+        if (!positive('dispersion', model.dispersion)) return undefined;
+        size = model.dispersion;
+      }
+      const intercept = from.key === 'baseline' ? Math.log(from.value) : from.value;
+      const terms = compileTerms(site, model.terms, `${where}.terms`, 'rateRatio');
+      return (frame, gen) => {
+        const mu = Math.min(Math.exp(intercept + terms.predictor(frame)), 1e12);
+        return (size === undefined ? poisson(mu) : negativeBinomial(size, size / (size + mu))).quantile(gen.rng.next());
+      };
+    }
+    const survival = model as SurvivalModel;
+    checkKeys(survival, ['type', 'shape', 'median', 'scale', 'terms'], where, issues);
+    const shape = survival.shape ?? 1;
+    if (!positive('shape', shape)) return undefined;
+    if ((survival.median === undefined) === (survival.scale === undefined)) {
+      issues.error(where, 'bad-model', 'A survival model needs either "median" (median time in the reference group) or "scale".');
+      return undefined;
+    }
+    const given = survival.scale !== undefined ? 'scale' : 'median';
+    if (!positive(given, survival[given])) return undefined;
+    const scale = survival.scale ?? survival.median! / Math.LN2 ** (1 / shape);
+    const terms = compileTerms(site, survival.terms, `${where}.terms`, 'hazardRatio');
+    // Multiplying the hazard by exp(lp) divides the Weibull scale by exp(lp / shape).
+    return (frame, gen) => weibull(shape, scale * Math.exp(-terms.predictor(frame) / shape)).quantile(gen.rng.next());
   }
 
   // -------------------------------------------------------------------------------------------

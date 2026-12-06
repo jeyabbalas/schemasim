@@ -1,0 +1,121 @@
+{
+  "$schema": "https://jeyabbalas.github.io/schemasim/spec.schema.json",
+  "description": "Cohort follow-up: two competing event times with hazard ratios, loss to follow-up, administrative censoring, and repeated measurements that hang together within a person.",
+  "records": 5000,
+  "seed": 11,
+  "variables": {
+    "entry_date": { "dist": "uniform", "min": "2012-01-01", "max": "2015-12-31" },
+    "age_at_entry": { "mean": 59, "sd": 8 },
+    "sex": { "probabilities": { "Male": 0.47, "Female": 0.53 } },
+    "smoking": {
+      "cases": [
+        { "when": { "sex": "Male" }, "probabilities": { "Never": 0.38, "Former": 0.42, "Current": 0.19, "Refused": 0.01 } },
+        { "probabilities": { "Never": 0.55, "Former": 0.3, "Current": 0.14, "Refused": 0.01 } }
+      ]
+    },
+    "height_cm": {
+      "cases": [
+        { "when": { "sex": "Male" }, "mean": 176, "sd": 7 },
+        { "mean": 163, "sd": 6.5 }
+      ]
+    },
+    "weight_kg": {
+      "note": "The person's usual weight (a latent variable) plus the scatter of one measurement.",
+      "decimals": 1,
+      "model": { "type": "linear", "intercept": 0, "sd": 1.5, "terms": [{ "variable": "usual_weight", "beta": 1 }] }
+    },
+    "bmi": { "formula": "weight_kg / (height_cm / 100) ^ 2" },
+    "diabetes": {
+      "model": {
+        "type": "logistic",
+        "prevalence": 0.11,
+        "terms": [
+          { "variable": "age_at_entry", "per": 10, "center": 60, "oddsRatio": 1.5 },
+          { "variable": "usual_bmi", "per": 5, "center": 27, "oddsRatio": 1.9 }
+        ]
+      }
+    },
+    "followup_years": { "formula": "years_followed", "decimals": 2 },
+    "exit_reason": {
+      "formula": "years_to_cancer <= min(years_to_death, years_to_loss, years_to_end) ? 1 : years_to_death <= min(years_to_loss, years_to_end) ? 2 : years_to_loss <= years_to_end ? 3 : 0"
+    },
+    "exit_date": { "formula": "entry_date + years_followed * 365.25" },
+    "stage": { "probabilities": { "1": 0.24, "2": 0.27, "3": 0.26, "4": 0.18, "-555": 0.05 } },
+    "visits": {
+      "note": "A visit every two years while under follow-up.",
+      "count": { "formula": "min(5, floor(followup_years / 2))" }
+    },
+    "visits[].years_since_entry": { "formula": "round(visit_number * 2 + visit_delay, 2)" },
+    "visits[].weight_kg": {
+      "note": "Scatters around the person's own level, with a drift of 0.4 kg per visit.",
+      "decimals": 1,
+      "model": {
+        "type": "linear",
+        "intercept": 0,
+        "sd": 1.5,
+        "terms": [
+          { "variable": "usual_weight", "beta": 1 },
+          { "variable": "visit_number", "beta": 0.4 }
+        ]
+      }
+    },
+    "visits[].current_smoker": {
+      "note": "Never-smokers rarely start; of those who smoked at entry, most still do.",
+      "cases": [
+        { "when": { "smoking": "Current" }, "probabilities": { "Yes": 0.8, "No": 0.2 } },
+        { "when": { "smoking": "Former" }, "probabilities": { "Yes": 0.05, "No": 0.95 } },
+        { "probabilities": { "Yes": 0.005, "No": 0.995 } }
+      ]
+    }
+  },
+  "latent": {
+    "usual_bmi": { "note": "Right-skewed, as body mass index is.", "dist": "lognormal", "median": 26.5, "iqr": [23.8, 29.8], "min": 16, "max": 55 },
+    "usual_weight": { "formula": "usual_bmi * (height_cm / 100) ^ 2" },
+    "years_to_cancer": {
+      "note": "Time from entry to a colorectal cancer diagnosis, were there no death and no end of study.",
+      "model": {
+        "type": "survival",
+        "shape": 1.2,
+        "median": 110,
+        "terms": [
+          { "variable": "age_at_entry", "per": 10, "center": 60, "hazardRatio": 1.8 },
+          { "variable": "sex", "level": "Male", "hazardRatio": 1.35 },
+          { "variable": "smoking", "level": "Current", "hazardRatio": 1.3 },
+          { "variable": "diabetes", "level": "Yes", "hazardRatio": 1.3 },
+          { "variable": "usual_bmi", "per": 5, "center": 27, "hazardRatio": 1.15 }
+        ]
+      }
+    },
+    "years_to_death": {
+      "model": {
+        "type": "survival",
+        "shape": 1.4,
+        "median": 38,
+        "terms": [
+          { "variable": "age_at_entry", "per": 10, "center": 60, "hazardRatio": 2.6 },
+          { "variable": "sex", "level": "Male", "hazardRatio": 1.4 },
+          { "variable": "smoking", "level": "Current", "hazardRatio": 2.2 },
+          { "variable": "smoking", "level": "Former", "hazardRatio": 1.3 },
+          { "variable": "diabetes", "level": "Yes", "hazardRatio": 1.7 }
+        ]
+      }
+    },
+    "years_to_loss": { "note": "About 1.2% are lost each year.", "dist": "exponential", "rate": 0.012 },
+    "years_to_end": { "note": "Administrative censoring: the study ended on 31 December 2022.", "formula": "years(entry_date, date(\"2022-12-31\"))" },
+    "years_followed": {
+      "note": "Whichever comes first: diagnosis, death, loss to follow-up, or the end of the study.",
+      "formula": "min(years_to_cancer, years_to_death, years_to_loss, years_to_end)"
+    },
+    "visits[].visit_delay": { "note": "Visits are not exactly on schedule.", "dist": "uniform", "min": -0.3, "max": 0 }
+  },
+  "missing": {
+    "variables": {
+      "weight_kg": { "rate": 0.03 },
+      "visits[].weight_kg": {
+        "note": "Missing at random: more often when the participant smokes at that visit.",
+        "rate": 0.04,
+        "cases": [{ "when": { "current_smoker": "Yes" }, "rate": 0.1 }]
+      }
+    }
+  }
+}

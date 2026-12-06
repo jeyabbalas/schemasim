@@ -319,6 +319,11 @@ export function describeChoices(plan: ValuePlan, choices: readonly Choice[], dis
     } else if (cell.type === 'number') {
       const range = (choice.set ?? cell.set).toString();
       open.push({ share, text: distribution !== undefined ? distribution : `any allowed number (${range}), evenly` });
+    } else if (cell.type === 'string' && plan.cells.some((c) => c.type === 'number' && c.backing !== undefined && c.cell.index === cell.index)) {
+      // Dates and numeric text are drawn as numbers: they follow the distribution too.
+      const backed = plan.cells.find((c) => c.type === 'number' && c.cell.index === cell.index);
+      const dates = backed?.type === 'number' && backed.backing?.kind === 'date';
+      open.push({ share, text: distribution !== undefined ? distribution : `any allowed ${dates ? 'date' : 'value'}, evenly` });
     } else {
       open.push({ share, text: cell.type === 'string' ? (cell.label ?? 'text') : cell.type === 'array' ? 'a list' : 'a group' });
     }
