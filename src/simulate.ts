@@ -4,7 +4,7 @@
 import { columnsOf } from './columns.js';
 import { Engine, type RecordOptions } from './engine/engine.js';
 import { Diagnostics } from './engine/types.js';
-import { SchemaSimError } from './errors.js';
+import { SchemaSimError, asSchemaSimError, type ErrorCode } from './errors.js';
 import { MemorySink, createTableWriter } from './io/index.js';
 import type { Column, Format, Sink, WriterOptions } from './io/types.js';
 import { valueKey, type Json, type JsonObject } from './json.js';
@@ -46,6 +46,21 @@ export interface BatchOptions {
   batchSize?: number;
   /** Number of the first record (0-based). Default 0. */
   start?: number;
+  /**
+   * The size of the whole dataset when these records are one part of it (see `simulateToParts`):
+   * the schema's limits on the number of rows then apply to the whole, not to the part.
+   * Default: `start` plus the number of records.
+   */
+  total?: number;
+}
+
+/** Run one step of preparing a simulator: whatever it throws comes out as a `SchemaSimError`. */
+function guarded<T>(code: ErrorCode, doing: string, run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    throw asSchemaSimError(error, code, doing);
+  }
 }
 
 /** Walk every value model of a table: variables at all levels, list elements, lookup values. */
@@ -86,7 +101,12 @@ function applyKinds(model: TableModel, kinds: SimulationSpec['kinds'], issues: I
       issues.error(`kinds.${path}`, 'unknown-variable', `The schema has no variable "${path}".`, didYouMean(path, byPath.keys()) || undefined);
       continue;
     }
-    for (const [code, kind] of Object.entries(table ?? {})) {
+    if (table === null || typeof table !== 'object' || Array.isArray(table)) {
+      // Not read as if it were a table: a list would have its positions taken for codes.
+      issues.error(`kinds.${path}`, 'bad-kinds', `The kinds of a variable map its codes to "value", "structural" or "missing": { "9": "missing" }.`);
+      continue;
+    }
+    for (const [code, kind] of Object.entries(table)) {
       const where = `kinds.${path}.${code}`;
       if (kind !== 'value' && kind !== 'structural' && kind !== 'missing') {
         issues.error(where, 'bad-kind', 'A kind is "value", "structural" or "missing".');
@@ -117,28 +137,42 @@ export class Simulator {
   /** Counters of how generation went; they accumulate over the life of the simulator. */
   readonly diagnostics = new Diagnostics();
   private readonly recordOptions: RecordOptions;
-  private readonly seen = new Set<string>();
+  /** Rows must differ (`uniqueItems`) and no identifier guarantees it: repeats have to be replaced. */
   private readonly dedupe: boolean;
+  /** The rows of records 0 to `cursor - 1`, for telling a repeat; filled only when `dedupe`. */
+  private readonly seen = new Set<string>();
+  private cursor = 0;
+  /** Counters for records that are drawn again only to know the rows before a later one. */
+  private replayed: Diagnostics | undefined;
+  private rowBits: number | undefined;
+  /** The most records the table can have: its `maxItems`, and the values its identifiers can take. */
+  private readonly most: number;
 
   constructor(options: SimulatorOptions) {
     const spec = options.spec ?? {};
     if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) {
-      throw new SchemaSimError('spec', 'The specification must be a JSON object.');
+      // Listed like every other problem of a specification, although nothing more can be said about this one.
+      const message = 'The specification must be a JSON object.';
+      throw new SchemaSimError('spec', message, { issues: [{ severity: 'error', code: 'bad-spec', path: '', message }] satisfies Issue[] });
     }
     this.spec = spec;
     const issues = new Issues();
-    const set = options.schemas instanceof SchemaSet ? options.schemas : new SchemaSet(options.schemas);
+    const schemas = options.schemas;
+    const set = schemas instanceof SchemaSet ? schemas : guarded('schema', 'The schema documents could not be read', () => new SchemaSet(schemas));
     const compileOptions: { root?: string; assertFormats?: boolean } = {};
-    const root = options.root ?? spec.root;
-    if (root !== undefined) compileOptions.root = root;
+    const root: unknown = options.root ?? spec.root;
+    if (typeof root === 'string') compileOptions.root = root;
+    else if (root !== undefined) issues.error('root', 'bad-root', 'root is text: the file name, $id or title of the index schema to simulate.');
     if (options.assertFormats) compileOptions.assertFormats = true;
     // A fresh model per simulator: the specification may reclassify its codes.
-    this.model = compileModel(set, compileOptions);
-    applyKinds(this.model, spec.kinds, issues);
+    this.model = guarded('schema', 'The schema could not be read', () => compileModel(set, compileOptions));
+    guarded('spec', 'The "kinds" of the specification could not be applied', () => applyKinds(this.model, spec.kinds, issues));
 
-    this.seed = options.seed ?? spec.seed ?? 1;
-    if (typeof this.seed !== 'number' && typeof this.seed !== 'string') {
-      throw new SchemaSimError('spec', 'seed must be a number or a string.');
+    const seed: unknown = options.seed ?? spec.seed ?? 1;
+    if (typeof seed === 'number' || typeof seed === 'string') this.seed = seed;
+    else {
+      issues.error('seed', 'bad-seed', 'seed must be a number or a string.');
+      this.seed = 1;
     }
     const engineOptions: { seed: number | string; decimals?: number } = { seed: this.seed };
     if (spec.decimals !== undefined) {
@@ -148,8 +182,8 @@ export class Simulator {
     if (spec.records !== undefined && (!Number.isInteger(spec.records) || spec.records < 0)) {
       issues.error('records', 'bad-records', 'records is a whole number, zero or more.');
     }
-    this.engine = new Engine(this.model, engineOptions);
-    this.applied = applySpec(this.engine, spec, issues);
+    this.engine = guarded('schema', 'The schema could not be prepared for simulation', () => new Engine(this.model, engineOptions));
+    this.applied = guarded('spec', 'The specification could not be applied', () => applySpec(this.engine, spec, issues));
     if (issues.hasErrors && !options.lenient) {
       const errors = issues.errors;
       throw new SchemaSimError(
@@ -161,14 +195,15 @@ export class Simulator {
     try {
       this.engine.finalize();
     } catch (error) {
-      if (!(error instanceof SchemaSimError) || !options.lenient) throw error;
+      if (!(error instanceof SchemaSimError) || !options.lenient) throw asSchemaSimError(error, 'spec', 'The specification could not be applied');
       issues.error('', 'circular-dependency', error.message);
     }
     this.recordOptions = {};
     if (options.validate === false) this.recordOptions.validate = false;
     if (options.maxAttempts !== undefined) this.recordOptions.maxAttempts = options.maxAttempts;
     this.dedupe = this.model.uniqueItems && this.engine.capacity === Infinity;
-    this.calibrate(options.calibrationRecords ?? 4000, issues);
+    this.most = Math.min(this.model.maxItems, this.engine.capacity);
+    guarded('spec', 'The models of the specification could not be fitted', () => this.calibrate(options.calibrationRecords ?? 4000, issues));
     this.issues = issues.list;
   }
 
@@ -208,7 +243,17 @@ export class Simulator {
         );
         continue;
       }
-      calibration.intercept = calibration.solve(samples);
+      const intercept = calibration.solve(samples);
+      if (!Number.isFinite(intercept)) {
+        // Terms so extreme that no intercept can balance them: keep the starting value rather than hand the model a non-number.
+        issues.warning(
+          `variables.${calibration.path}.model`,
+          'calibration-skipped',
+          `The model of ${calibration.path} cannot be fitted to ${calibration.describe}: with these terms no intercept gives that figure. The figure is used as the reference-group value instead.`,
+        );
+        continue;
+      }
+      calibration.intercept = intercept;
     }
   }
 
@@ -217,55 +262,89 @@ export class Simulator {
     return columnsOf(this.model);
   }
 
-  /** The number of records to simulate when none is given: the specification's, else 100. */
+  /**
+   * The number of records to simulate when none is given: the specification's, else 100, or
+   * as close to 100 as the table can be (its `minItems` and `maxItems`, and the number of
+   * different values its identifier can take).
+   */
   get defaultRecords(): number {
-    return this.spec.records ?? Math.min(Math.max(100, this.model.minItems), this.model.maxItems);
+    return this.spec.records ?? Math.min(Math.max(100, this.model.minItems), this.model.maxItems, this.engine.capacity);
   }
 
-  /** Throws when the table cannot have `count` records. */
-  checkCount(count: number, start = 0): void {
-    if (!Number.isInteger(count) || count < 0 || !Number.isInteger(start) || start < 0) {
+  /**
+   * Throws when the table cannot have `count` records. With `start`, the records are the next
+   * ones of a dataset that already has `start`; with `total`, they are one part of a dataset of
+   * that size, and the schema's limits on the number of rows are judged on the whole.
+   */
+  checkCount(count: number, start = 0, total = start + count): void {
+    if (!Number.isInteger(count) || count < 0 || !Number.isInteger(start) || start < 0 || !Number.isInteger(total) || total < start + count) {
       throw new SchemaSimError('usage', 'The number of records must be a whole number, zero or more.');
     }
-    if (count < this.model.minItems || count > this.model.maxItems) {
+    if (total < this.model.minItems || total > this.model.maxItems) {
       throw new SchemaSimError(
         'usage',
-        `The schema requires ${this.model.maxItems === Infinity ? `at least ${this.model.minItems}` : `between ${this.model.minItems} and ${this.model.maxItems}`} records; ${count} were requested.`,
+        `The schema requires ${this.model.maxItems === Infinity ? `at least ${this.model.minItems}` : `between ${this.model.minItems} and ${this.model.maxItems}`} records; ${total} were requested.`,
       );
     }
-    if (start + count > this.engine.capacity) {
+    if (total > this.engine.capacity) {
       const limits = this.engine.capacityLimits().sort((a, b) => a.capacity - b.capacity);
       const tightest = limits[0]!;
       throw new SchemaSimError(
         'usage',
-        `${start + count} distinct records were requested, but ${tightest.path} can only take ${tightest.capacity.toLocaleString('en-US')} different values (it must be different in every record).`,
+        `${total} distinct records were requested, but ${tightest.path} can only take ${tightest.capacity.toLocaleString('en-US')} different values (it must be different in every record).`,
       );
     }
   }
 
-  /** Record number `index` (0-based). The same simulator settings always give the same record. */
+  /**
+   * Record number `index` (0-based). The same simulator settings always give the same record,
+   * and it is the record that {@link records} and {@link batches} give under that number.
+   */
   record(index: number): JsonObject {
-    return this.engine.record(index, this.diagnostics, this.recordOptions);
+    if (!(index >= 0 && index < this.most) || !Number.isInteger(index)) throw this.noSuchRecord(index);
+    try {
+      if (this.dedupe && !this.rowsAreDistinctByChance(index + 1)) return this.distinctRecord(index, this.diagnostics);
+      return this.engine.record(index, this.diagnostics, this.recordOptions);
+    } catch (error) {
+      throw asSchemaSimError(error, 'generation', `Record ${index} could not be simulated`);
+    }
+  }
+
+  /** Why the table has no record number `index`: the error {@link record} throws for it. */
+  private noSuchRecord(index: number): SchemaSimError {
+    if (!Number.isInteger(index) || index < 0) return new SchemaSimError('usage', 'The number of a record must be a whole number, zero or more.');
+    if (index >= this.engine.capacity) {
+      const tightest = this.engine.capacityLimits().sort((a, b) => a.capacity - b.capacity)[0]!;
+      return new SchemaSimError(
+        'usage',
+        `There is no record ${index}: ${tightest.path} can only take ${tightest.capacity.toLocaleString('en-US')} different values (it must be different in every record).`,
+      );
+    }
+    return new SchemaSimError('usage', `There is no record ${index}: the schema allows at most ${this.model.maxItems} records.`);
   }
 
   /** Is the space of possible rows so large that two equal rows will not occur by chance? */
   private rowsAreDistinctByChance(count: number): boolean {
-    let bits = 0;
-    for (const plan of this.engine.root.plans) {
-      let size = 0;
-      for (const cell of plan.cells) {
-        if (cell.cell.kind !== 'value') continue;
-        if (cell.type === 'const') size += 1;
-        else if (cell.type === 'number') size += Math.min(cell.set.size, 2 ** 20);
-        else if (cell.type === 'string') size += Math.min(cell.text.size, 2 ** 20);
-        else size += 2 ** 10;
+    let bits = this.rowBits;
+    if (bits === undefined) {
+      bits = 0;
+      for (const plan of this.engine.root.plans) {
+        let size = 0;
+        for (const cell of plan.cells) {
+          if (cell.cell.kind !== 'value') continue;
+          if (cell.type === 'const') size += 1;
+          else if (cell.type === 'number') size += Math.min(cell.set.size, 2 ** 20);
+          else if (cell.type === 'string') size += Math.min(cell.text.size, 2 ** 20);
+          else size += 2 ** 10;
+        }
+        bits += Math.log2(Math.max(size, 1));
       }
-      bits += Math.log2(Math.max(size, 1));
+      this.rowBits = bits;
     }
     return bits > 2 * Math.log2(Math.max(count, 2)) + 40;
   }
 
-  private distinct(record: JsonObject, index: number): JsonObject {
+  private distinct(record: JsonObject, index: number, diagnostics: Diagnostics): JsonObject {
     // Rows must differ (uniqueItems) and no identifier guarantees it: replace repeats.
     for (let shift = 1; ; shift++) {
       const text = JSON.stringify(record);
@@ -274,15 +353,56 @@ export class Simulator {
         this.seen.add(key);
         return record;
       }
-      this.diagnostics.duplicateRows++;
+      diagnostics.duplicateRows++;
       if (shift > 60) {
         throw new SchemaSimError(
           'generation',
           `The schema requires every record to be different, but no more than ${this.seen.size} distinct records could be produced.`,
+          { distinctRecords: this.seen.size },
         );
       }
-      record = this.engine.record(index, this.diagnostics, this.recordOptions, shift);
+      record = this.engine.record(index, diagnostics, this.recordOptions, shift);
     }
+  }
+
+  /**
+   * Record `index` of a table whose rows must all differ. Whether a row is a repeat depends on
+   * the rows before it, so those are known first: records that were not asked for are drawn
+   * (once, in order) only to register their rows. Record k is then the same record whether it
+   * is asked for alone, from a later start, or in another part of a split run.
+   */
+  private distinctRecord(index: number, diagnostics: Diagnostics): JsonObject {
+    if (index < this.cursor) {
+      this.seen.clear();
+      this.cursor = 0;
+    }
+    if (this.cursor < index) {
+      const replayed = (this.replayed ??= new Diagnostics());
+      for (; this.cursor < index; this.cursor++) this.distinct(this.engine.record(this.cursor, replayed, this.recordOptions), this.cursor, replayed);
+    }
+    const record = this.distinct(this.engine.record(index, diagnostics, this.recordOptions), index, diagnostics);
+    this.cursor = index + 1;
+    return record;
+  }
+
+  /**
+   * Record number `index` of a dataset of `total` records, as {@link batches} gives it, with
+   * the counters going to `diagnostics` instead of the simulator's own. For the pilot of a
+   * check, which is not held to the table's limits on the number of rows.
+   * @internal
+   */
+  pilotRecord(index: number, total: number, diagnostics: Diagnostics): JsonObject {
+    if (this.comparesRows(total)) return this.distinctRecord(index, diagnostics);
+    return this.engine.record(index, diagnostics);
+  }
+
+  /**
+   * Whether the rows of a dataset of `total` records are compared with one another to keep
+   * them different: then, and only then, a table can run out of rows while it is simulated.
+   * @internal
+   */
+  comparesRows(total: number): boolean {
+    return this.dedupe && !this.rowsAreDistinctByChance(total);
   }
 
   /** Simulate `count` records (default: the specification's `records`, else 100), starting at record `start`. */
@@ -296,16 +416,19 @@ export class Simulator {
   *batches(count = this.defaultRecords, options: BatchOptions = {}): Generator<JsonObject[]> {
     const start = options.start ?? 0;
     const batchSize = Math.max(1, Math.floor(options.batchSize ?? 1000));
-    this.checkCount(count, start);
-    const dedupe = this.dedupe && !this.rowsAreDistinctByChance(count);
-    if (dedupe) this.seen.clear();
+    this.checkCount(count, start, options.total);
+    const dedupe = this.dedupe && !this.rowsAreDistinctByChance(options.total ?? start + count);
     for (let done = 0; done < count; ) {
       const size = Math.min(batchSize, count - done);
       const batch = new Array<JsonObject>(size);
-      for (let i = 0; i < size; i++) {
-        const index = start + done + i;
-        const record = this.engine.record(index, this.diagnostics, this.recordOptions);
-        batch[i] = dedupe ? this.distinct(record, index) : record;
+      let index = start + done;
+      try {
+        for (let i = 0; i < size; i++, index++) {
+          batch[i] = dedupe ? this.distinctRecord(index, this.diagnostics) : this.engine.record(index, this.diagnostics, this.recordOptions);
+        }
+      } catch (error) {
+        // The last resort: something no check foresaw (a number no distribution can take, say).
+        throw asSchemaSimError(error, 'generation', `Record ${index} could not be simulated`);
       }
       done += size;
       yield batch;
@@ -322,23 +445,37 @@ export class Simulator {
     options: BatchOptions & WriterOptions & { records?: number; onProgress?: (written: number, total: number) => void } = {},
   ): Promise<number> {
     const count = options.records ?? this.defaultRecords;
-    this.checkCount(count, options.start ?? 0);
-    const { records: _records, onProgress, batchSize, start, ...writerOptions } = options;
+    this.checkCount(count, options.start ?? 0, options.total);
+    const { records: _records, onProgress, batchSize, start, total, ...writerOptions } = options;
     void _records;
     if (format === 'parquet') {
       // Formats that can carry a note say what the file is: nobody should mistake it for real data.
       const provenance = { simulated: true, generator: `schemasim ${version}`, seed: this.seed, firstRecord: start ?? 0, records: count, schema: this.model.title ?? this.model.root.uri };
       writerOptions.metadata = { schemasim: JSON.stringify(provenance), ...writerOptions.metadata };
     }
-    const writer = createTableWriter(format, sink, this.columns(), writerOptions);
-    const batchOptions: BatchOptions = { batchSize: batchSize ?? 2000 };
-    if (start !== undefined) batchOptions.start = start;
-    for (const batch of this.batches(count, batchOptions)) {
-      await writer.write(batch);
-      onProgress?.(writer.rows, count);
+    let finished = false;
+    try {
+      const writer = createTableWriter(format, sink, this.columns(), writerOptions);
+      const batchOptions: BatchOptions = { batchSize: batchSize ?? 2000 };
+      if (start !== undefined) batchOptions.start = start;
+      if (total !== undefined) batchOptions.total = total;
+      for (const batch of this.batches(count, batchOptions)) {
+        await writer.write(batch);
+        onProgress?.(writer.rows, count);
+      }
+      await writer.close();
+      finished = true;
+      return writer.rows;
+    } finally {
+      // A table that could not be finished must not keep its sink (a file handle) open.
+      if (!finished) {
+        try {
+          await sink.close?.();
+        } catch {
+          /* the failure that brought us here is the one to report */
+        }
+      }
     }
-    await writer.close();
-    return writer.rows;
   }
 
   /**
@@ -368,7 +505,7 @@ export class Simulator {
 
 /** The format to prefer for a table of this many records: Parquet once it is large. */
 export function preferredFormat(records: number): Format {
-  return records > LARGE_TABLE ? 'parquet' : 'json';
+  return records >= LARGE_TABLE ? 'parquet' : 'json';
 }
 
 /** From this many records on, a table counts as large: Parquet is preferred and JSON is discouraged. */

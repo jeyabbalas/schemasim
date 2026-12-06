@@ -5,7 +5,7 @@ import type { Frame } from '../engine/types.js';
 import { parseIsoDate } from '../engine/strings.js';
 import type { ValuePlan } from '../engine/value.js';
 import { didYouMean, type Issues } from './issues.js';
-import { kindReader, levelMatcher, numericReader, reader, type Ref, type Registry } from './targets.js';
+import { describeLevels, findLevel, kindReader, levelMatcher, numericReader, reader, type Ref, type Registry } from './targets.js';
 import type { Condition, Level, Quantity, Term, ValueTest } from './types.js';
 
 export type Test = (frame: Frame) => boolean;
@@ -237,6 +237,9 @@ export interface CompiledTerms {
 }
 
 const EFFECTS: EffectKey[] = ['beta', 'oddsRatio', 'rateRatio', 'hazardRatio', 'ratio'];
+const TERM_KEYS: readonly string[] = ['variable', 'level', 'per', 'center', 'when', ...EFFECTS];
+/** The largest size of a coefficient, and of what one term adds to the linear predictor: beyond it sums overflow and no distribution can use the result. */
+const TERM_LIMIT = 1e300;
 
 /**
  * Compile the terms of a model. `ratioName` is the ratio the model's scale calls for (it is
@@ -256,6 +259,10 @@ export function compileTerms(site: Site, terms: Term[] | undefined, where: strin
       issues.error(here, 'bad-term', 'A term is an object such as { "variable": "age", "per": 10, "oddsRatio": 1.5 }.');
       return;
     }
+    // A misspelt key ("centre", "levels") must not be dropped in silence: the term would mean something else.
+    for (const key of Object.keys(term)) {
+      if (!TERM_KEYS.includes(key)) issues.error(`${here}.${key}`, 'unknown-key', `Unknown key "${key}".`, didYouMean(key, TERM_KEYS) || `Known keys: ${TERM_KEYS.join(', ')}.`);
+    }
     const given = EFFECTS.filter((key) => term[key] !== undefined);
     if (given.length !== 1) {
       issues.error(here, 'bad-term', `A term needs exactly one effect size: beta or ${ratioName}.`);
@@ -272,6 +279,31 @@ export function compileTerms(site: Site, terms: Term[] | undefined, where: strin
     }
     const beta = effect === 'beta' ? size : Math.log(size);
     const shown = effect === 'beta' ? `beta ${size}` : `${ratioName} ${size}`;
+    // A coefficient that no model can use is a mistake, not something to find out while drawing: one beyond
+    // ±1e300, or, where effects are ratios, one whose ratio exp(beta) is zero or infinite.
+    const ratioOfBeta = effect === 'beta' && ratioName !== 'beta' ? Math.exp(beta) : 1;
+    if (!(Math.abs(beta) <= TERM_LIMIT) || !(ratioOfBeta > 0 && ratioOfBeta < Infinity)) {
+      issues.error(
+        `${here}.${effect}`,
+        'bad-term',
+        Math.abs(beta) <= TERM_LIMIT
+          ? `beta ${size} stands for a ${ratioName} of exp(${size}), which is ${beta > 0 ? 'too large' : 'too small'} to be a number.`
+          : `${effect} ${size} is too large to be used as an effect size.`,
+        ratioName !== 'beta' ? `In this model beta is the logarithm of a ratio (${ratioName}): a beta of 0.69 is a ratio of 2.` : undefined,
+      );
+      return;
+    }
+    // One form per term: "when" stands instead of "variable", and "per" and "center" belong to a numeric predictor.
+    const stray = (term.when !== undefined ? (['variable', 'level', 'per', 'center'] as const) : term.level !== undefined ? (['per', 'center'] as const) : []).filter((key) => term[key] !== undefined);
+    if (stray.length > 0) {
+      issues.error(
+        `${here}.${stray[0]!}`,
+        'bad-term',
+        `${term.when !== undefined ? 'With "when" the term is an indicator of that condition' : 'With "level" the term is an indicator of that level'}; "${stray.join('", "')}" beside it would have no effect.`,
+        'A term is one of: { "variable", "level" }, { "variable", "per", "center" } or { "when" }, each with one effect size.',
+      );
+      return;
+    }
     if (term.when !== undefined) {
       const test = compileCondition(site, term.when, `${here}.when`);
       parts.push((frame) => (test(frame) ? beta : 0));
@@ -286,25 +318,43 @@ export function compileTerms(site: Site, terms: Term[] | undefined, where: strin
     if (!ref) return;
     if (term.level !== undefined) {
       const levels = Array.isArray(term.level) ? term.level : [term.level];
+      // Unlike in a condition, a level the predictor does not have is a mistake here: the effect would never apply.
+      const plan = ref.plan;
+      const unknown = plan ? levels.filter((level) => !findLevel(plan, level)) : [];
+      if (levels.length === 0) {
+        issues.error(`${here}.level`, 'bad-term', '"level" names a level of the predictor, or a list of them.');
+        return;
+      }
+      if (plan && unknown.length > 0) {
+        issues.error(`${here}.level`, 'unknown-level', `${plan.model.path} has no level ${unknown.map((level) => JSON.stringify(level)).join(', ')}.`, `Its levels: ${describeLevels(plan)}.`);
+        return;
+      }
       const match = levelMatcher(ref.plan, levels, `${here}.level`, issues);
       const read = reader(ref);
       parts.push((frame) => (match(read(frame)) ? beta : 0));
       summary.push(`${shown} for ${term.variable} = ${levels.map((level) => JSON.stringify(level)).join(' or ')}`);
       return;
     }
-    const per = term.per ?? 1;
-    if (typeof per !== 'number' || !(per > 0)) {
+    const per = term.per === undefined ? 1 : term.per;
+    if (typeof per !== 'number' || !(per > 0) || per === Infinity) {
       issues.error(`${here}.per`, 'bad-term', '"per" must be a positive number.');
+      return;
+    }
+    const slope = beta / per;
+    if (!(Math.abs(slope) <= TERM_LIMIT) || (slope === 0 && beta !== 0)) {
+      issues.error(`${here}.per`, 'bad-term', `With "per" ${per}, the effect of one unit of ${term.variable} (${slope}) is not a number that can be used.`);
       return;
     }
     const center = term.center === undefined ? 0 : quantityFor(ref.plan, term.center, `${here}.center`, issues);
     if (center === undefined) return;
     const numeric = numericReader(ref);
-    const slope = beta / per;
     // A predictor that is not a number for this record (not applicable, missing) contributes nothing: the record counts as reference.
+    // A product that overflows is held at the limit, so that the sum of the terms is always a number the model can use.
     parts.push((frame) => {
       const x = numeric(frame);
-      return Number.isNaN(x) ? 0 : slope * (x - center);
+      if (Number.isNaN(x)) return 0;
+      const part = slope * (x - center);
+      return part < TERM_LIMIT ? (part > -TERM_LIMIT ? part : -TERM_LIMIT) : part >= TERM_LIMIT ? TERM_LIMIT : 0;
     });
     summary.push(`${shown} per ${per === 1 ? 'unit' : per} of ${term.variable}${term.center !== undefined ? ` (reference ${term.center})` : ''}`);
   });

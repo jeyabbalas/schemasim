@@ -74,6 +74,8 @@ export function distContext(plan: ValuePlan, path: string, issues: Issues): Dist
       const iso = parseIsoDate(text);
       return Number.isNaN(iso) ? dated.backing!.decode(text) : iso;
     };
+    // Where the schema allows the whole calendar, a side left open ends where dates are drawn by default.
+    if (dated.fallback) context.window = [dated.fallback.min, dated.fallback.max];
   }
   return context;
 }
@@ -88,9 +90,17 @@ export function hasMarginal(spec: object): boolean {
 
 /**
  * Build the marginal distribution an entry describes for a variable. Returns undefined
- * (after reporting why) when it cannot be built.
+ * (after reporting why) when it cannot be built. `within` is a range of the variable's numbers
+ * that the values are kept to (the cell of a joint table): the entry's distribution is cut to it.
  */
-export function buildMarginal(engine: Engine, plan: ValuePlan, spec: MarginalInput, path: string, issues: Issues): BuiltMarginal | undefined {
+export function buildMarginal(
+  engine: Engine,
+  plan: ValuePlan,
+  spec: MarginalInput,
+  path: string,
+  issues: Issues,
+  within?: NonNullable<DistContext['within']>,
+): BuiltMarginal | undefined {
   const summary: string[] = [];
   const model = plan.model;
   const unknownLevel = (where: string, key: Level): void => {
@@ -113,17 +123,19 @@ export function buildMarginal(engine: Engine, plan: ValuePlan, spec: MarginalInp
     return undefined;
   }
   const relative = spec.weights !== undefined;
-  const table = spec.probabilities ?? spec.weights;
+  const table = relative ? spec.weights : spec.probabilities;
   const tableKey = relative ? 'weights' : 'probabilities';
   const choices: Choice[] = [];
   const listedValues = new Set<string>();
   const listedCells = new Set<number>();
+  /** Numbers singled out of a range (by cell): they get the probability given, and the rest of the range does without them. */
+  const picked = new Map<number, number[]>();
   let total = 0;
   let star: number | undefined;
   let failed = false;
   if (table !== undefined) {
     if (table === null || typeof table !== 'object' || Array.isArray(table)) {
-      issues.error(`${path}.${tableKey}`, 'bad-probabilities', `"${tableKey}" maps levels to numbers: { "1": 0.4, "2": 0.6 }.`);
+      issues.error(`${path}.${tableKey}`, 'bad-probability', `"${tableKey}" maps levels to numbers: { "1": 0.4, "2": 0.6 }.`);
       return undefined;
     }
     for (const [key, p] of Object.entries(table)) {
@@ -154,6 +166,11 @@ export function buildMarginal(engine: Engine, plan: ValuePlan, spec: MarginalInp
       if (found.value !== undefined) choice.value = found.value;
       else listedCells.add(found.cell);
       if (model.cells[found.cell]!.type === 'const') listedCells.add(found.cell);
+      else if (found.value !== undefined) {
+        const cell = plan.cells[found.cell];
+        const number = cell?.type === 'number' ? (cell.backing ? cell.backing.decode(String(found.value)) : found.value) : undefined;
+        if (typeof number === 'number' && !Number.isNaN(number)) picked.set(found.cell, [...(picked.get(found.cell) ?? []), number]);
+      }
       choices.push(choice);
       total += p;
     }
@@ -173,27 +190,41 @@ export function buildMarginal(engine: Engine, plan: ValuePlan, spec: MarginalInp
   let built: BuiltDistribution | undefined;
   let dist: Distribution | undefined;
   const numbers = numericCells(plan);
-  if (hasDistribution(spec)) {
+  if (hasDistribution(spec) || within) {
     if (numbers.length === 0) {
-      issues.error(path, 'not-numeric', `${model.path} has no numeric values, so a distribution does not apply.`, `Its levels: ${describeLevels(plan)}. Use "probabilities".`);
+      issues.error(
+        path,
+        'not-numeric',
+        `${model.path} has no numeric values, so ${within ? 'a range' : 'a distribution'} does not apply.`,
+        `Its levels: ${describeLevels(plan)}.${within ? '' : ' Use "probabilities".'}`,
+      );
       return undefined;
     }
-    built = buildDistribution(spec, distContext(plan, path, issues));
+    const context = distContext(plan, path, issues);
+    if (within) context.within = within;
+    built = buildDistribution(spec, context);
     if (!built) return undefined;
     dist = built.dist;
   }
   const bounds = built && (built.min !== undefined || built.max !== undefined) ? NumSet.range({ minimum: built.min ?? -Infinity, maximum: built.max ?? Infinity }) : undefined;
+  /** What is left of a range for the rest of the probability: inside min and max, without the numbers singled out. */
+  const rest = (cell: NumberPlan): NumSet | undefined => {
+    const taken = picked.get(cell.cell.index);
+    if (!bounds && !taken) return undefined;
+    const inside = bounds ? cell.set.intersect(bounds) : cell.set;
+    return taken ? inside.minus(NumSet.of(...taken)) : inside;
+  };
 
   // Where the rest of the probability goes.
   let coverage = 1;
   if (spec.values !== undefined) {
-    const entries: Array<[Level, number]> = Array.isArray(spec.values)
-      ? spec.values.map((value) => [value, 1])
-      : spec.values !== null && typeof spec.values === 'object'
-        ? Object.entries(spec.values)
-        : [];
+    if (spec.values === null || typeof spec.values !== 'object') {
+      issues.error(`${path}.values`, 'malformed-entry', '"values" is a list of values, or values with weights: ["a", "b"] or { "a": 3, "b": 1 }.');
+      return undefined;
+    }
+    const entries: Array<[Level, number]> = Array.isArray(spec.values) ? spec.values.map((value) => [value, 1]) : Object.entries(spec.values);
     if (entries.length === 0) {
-      issues.error(`${path}.values`, 'bad-values', '"values" is a list of values, or values with weights.');
+      issues.error(`${path}.values`, 'nothing-to-draw', `"values" is empty: nothing is left to draw for ${model.path}.`);
       return undefined;
     }
     let sum = 0;
@@ -213,7 +244,7 @@ export function buildMarginal(engine: Engine, plan: ValuePlan, spec: MarginalInp
       sum += weight;
     }
     if (!(sum > 0)) {
-      issues.error(`${path}.values`, 'bad-values', 'The weights of "values" are all zero.');
+      issues.error(`${path}.values`, 'nothing-to-draw', `The weights of "values" are all zero: nothing is left to draw for ${model.path}.`);
       return undefined;
     }
     if (table === undefined) remainder = 1;
@@ -224,11 +255,12 @@ export function buildMarginal(engine: Engine, plan: ValuePlan, spec: MarginalInp
     const parts: Array<{ choice: Choice; mass: number }> = [];
     for (const cell of numbers) {
       if (listedCells.has(cell.cell.index)) continue;
-      const set = bounds ? cell.set.intersect(bounds) : cell.set;
+      const narrowed = rest(cell);
+      const set = narrowed ?? cell.set;
       if (set.isEmpty) continue;
       const mass = new NumberSampler(set, dist, cell.format).mass;
       const choice: Choice = { cell: cell.cell.index, weight: 0 };
-      if (bounds) choice.set = set;
+      if (narrowed) choice.set = set;
       parts.push({ choice, mass });
     }
     const format = numbers[0]!.format;
@@ -252,7 +284,8 @@ export function buildMarginal(engine: Engine, plan: ValuePlan, spec: MarginalInp
       void context;
       return undefined;
     }
-    if (mass < 0.5) {
+    // (Not for a range the values are meant to be cut to: that most of the distribution lies outside it is the point.)
+    if (mass < 0.5 && !within) {
       issues.warning(
         path,
         'distribution-mostly-outside-schema',
@@ -269,11 +302,14 @@ export function buildMarginal(engine: Engine, plan: ValuePlan, spec: MarginalInp
     for (const cell of model.cells) {
       if (cell.kind !== 'value' || listedCells.has(cell.index)) continue;
       const choice: Choice = { cell: cell.index, weight: 0 };
-      if (cell.type === 'number' && bounds) {
-        const set = cell.set.intersect(bounds);
-        if (set.isEmpty) continue;
-        choice.set = set;
-      }
+      // min and max bound every number the variable can hold: a range (of numeric text too) keeps the part
+      // inside them, and a substantive numeric code outside them (0 for "none" beside 1 to 60) is left out.
+      const numeric = plan.cells[cell.index];
+      if (numeric?.type === 'number' && numeric.cell.kind === 'value') {
+        const set = rest(numeric);
+        if (set?.isEmpty) continue;
+        if (set) choice.set = set;
+      } else if (bounds && cell.type === 'const' && typeof cell.value === 'number' && numbers.length > 0 && !bounds.has(cell.value)) continue;
       open.push(choice);
     }
     if (table === undefined) remainder = 1;
@@ -337,8 +373,93 @@ export function describeChoices(plan: ValuePlan, choices: readonly Choice[], dis
   return lines;
 }
 
+/**
+ * A marginal as a correlation block draws from it. The block hands each of its variables a
+ * uniform number that rises and falls with the other variables', and the engine reads that
+ * number along the options of the marginal in the order they are listed: low numbers give the
+ * first option, high numbers the last. So:
+ * - the substantive options are put in the order of their values (codes, single numbers and
+ *   ranges alike; levels that are not numbers keep the schema's order), whatever order the
+ *   specification listed them in;
+ * - special codes are taken out of that order. Whether a record holds one, and which, is
+ *   decided by a number of its own (`share`, `upper`), so that the records with a "refused"
+ *   are like the others in everything else, and the block's number is spent entirely on the
+ *   substantive values: the correlation holds among the records that have one.
+ */
+export interface CopulaView {
+  /** The substantive options, lowest first. (The special codes follow with next to no weight, in case a rule of the schema leaves nothing else.) */
+  substantive: Marginal;
+  /** The probability of a special code. */
+  share: number;
+  /** For each special code with a probability: a marginal that gives that code (and anything else only where a rule forbids it). */
+  codes: Marginal[];
+  /** Running totals of the codes' parts of `share` (the last is 1), for choosing among them. */
+  upper: Float64Array;
+}
+
+const NEXT_TO_NOTHING = 1e-12;
+
+/** Where an option lies on the scale of the variable's numbers; NaN when it is not a number. */
+function placeOf(plan: ValuePlan, choice: Choice): number {
+  const cell = plan.cells[choice.cell]!;
+  const value = choice.value !== undefined ? choice.value : cell.type === 'const' ? cell.cell.value : undefined;
+  if (value === undefined) return cell.type === 'number' ? (choice.set ?? cell.set).hull[0] : Number.NaN;
+  if (typeof value === 'number') return value;
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  if (typeof value !== 'string') return Number.NaN;
+  if (cell.type === 'number' && cell.backing) return cell.backing.decode(value);
+  return value.trim() !== '' && Number.isFinite(Number(value)) ? Number(value) : Number.NaN;
+}
+
+export function copulaView(engine: Engine, plan: ValuePlan, marginal: Marginal): CopulaView {
+  const cells = plan.model.cells;
+  const substantive: Choice[] = [];
+  const special: Choice[] = [];
+  let total = 0;
+  let codes = 0;
+  for (const choice of marginal.choices) {
+    if (!(choice.weight > 0)) continue;
+    total += choice.weight;
+    if (cells[choice.cell]!.kind === 'value') substantive.push(choice);
+    else {
+      special.push(choice);
+      codes += choice.weight;
+    }
+  }
+  const places = substantive.map((choice) => placeOf(plan, choice));
+  const numbers = places.every((place) => !Number.isNaN(place));
+  const order = substantive
+    .map((_, i) => i)
+    .sort((a, b) =>
+      numbers
+        ? places[a]! - places[b]! || a - b
+        : substantive[a]!.cell - substantive[b]!.cell || (Number.isNaN(places[a]!) || Number.isNaN(places[b]!) ? 0 : places[a]! - places[b]!) || a - b,
+    );
+  if (special.length === 0 && order.every((i, k) => i === k)) return { substantive: marginal, share: 0, codes: [], upper: new Float64Array(0) };
+  const ordered = order.map((i) => substantive[i]!);
+  const make = (choices: Choice[]): Marginal => {
+    const made: Marginal = { id: engine.nextId(), choices, isDefault: marginal.isDefault };
+    if (marginal.dist) made.dist = marginal.dist;
+    return made;
+  };
+  const faint = (choice: Choice): Choice => ({ ...choice, weight: (choice.weight / total) * NEXT_TO_NOTHING });
+  const upper = new Float64Array(special.length);
+  let sum = 0;
+  special.forEach((choice, k) => {
+    sum += choice.weight;
+    upper[k] = k === special.length - 1 ? 1 : sum / codes;
+  });
+  return {
+    substantive: ordered.length === 0 ? marginal : make([...ordered, ...special.map(faint)]),
+    share: special.length === 0 ? 0 : codes / total,
+    codes: special.map((code, k) => make([{ ...code, weight: 1 }, ...ordered.map(faint), ...special.filter((_, j) => j !== k).map(faint)])),
+    upper,
+  };
+}
+
 /** A fixed set of JSON values with weights, for latent variables (which have no schema). */
 export function freeChoices(values: Level[] | Record<string, number>): Array<{ value: Json; weight: number }> | undefined {
+  if (values === null || typeof values !== 'object') return undefined;
   const entries: Array<[Json, number]> = Array.isArray(values)
     ? values.map((value) => [value, 1])
     : Object.entries(values).map(([key, weight]) => [key.trim() !== '' && Number.isFinite(Number(key)) ? Number(key) : key, weight]);

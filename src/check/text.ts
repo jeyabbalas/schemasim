@@ -39,7 +39,8 @@ function variableLines(variable: VariableReport, width: number): string[] {
   const tags = [variable.type, variable.unit ? `(${variable.unit})` : '', variable.role ? `[${variable.role}]` : ''].filter(Boolean).join(' ');
   lines.push(`${variable.path}  —  ${tags}${variable.title ? `  —  ${variable.title}` : ''}`);
   if (variable.how !== 'schema' || variable.specified.length > 0) {
-    lines.push(`  specified (${variable.how}): ${variable.specified.join('; ') || '—'}`);
+    // An identifier or an entry number that nobody specified is what it is by its role in the schema.
+    lines.push(`  ${variable.mentioned ? 'specified' : 'by its role'} (${variable.how}): ${variable.specified.join('; ') || '—'}`);
   } else if (!variable.countSpecified && !variable.missingSpecified) {
     lines.push('  specified: nothing — any value the schema allows');
   }
@@ -103,7 +104,7 @@ export function renderReportText(report: CheckReport, options: TextOptions = {})
   const generation = report.generation;
   if (generation) {
     lines.push(
-      `Pilot: ${generation.records} records · seed ${generation.seed} · ${Math.round(generation.recordsPerSecond).toLocaleString('en-US')} records/s · ${generation.retries} retr${generation.retries === 1 ? 'y' : 'ies'}` +
+      `Pilot: ${generation.records} records · seed ${generation.seed} · ${Math.round(generation.recordsPerSecond).toLocaleString('en-US')} records/s · ${generation.retried === 0 ? 'no record' : generation.retried === 1 ? '1 record' : `${generation.retried.toLocaleString('en-US')} records`} needed a second attempt` +
         (generation.plannedSeconds !== undefined ? ` · about ${numberText(generation.plannedSeconds)} s for ${generation.planned!.toLocaleString('en-US')} records` : ''),
     );
   }
@@ -112,9 +113,7 @@ export function renderReportText(report: CheckReport, options: TextOptions = {})
     lines.push('');
     for (const issue of report.issues) lines.push(`  ${formatIssue(issue)}`);
   }
-  const chosen = report.variables.filter(
-    (variable) => options.all || variable.how !== 'schema' || variable.flags.length > 0 || variable.missingSpecified !== undefined || variable.countSpecified !== undefined || variable.correlated !== undefined,
-  );
+  const chosen = report.variables.filter((variable) => options.all || variable.mentioned || variable.flags.length > 0);
   if (chosen.length > 0) {
     lines.push('', options.all ? 'Variables' : 'Variables the specification mentions');
     for (const variable of chosen) lines.push('', ...variableLines(variable, width));

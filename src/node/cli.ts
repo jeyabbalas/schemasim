@@ -303,11 +303,17 @@ async function simulateCommand(args: string[], streams: CliStreams): Promise<num
     progress.clear();
     const total = results.reduce((sum, result) => sum + result.records, 0);
     const bytes = results.reduce((sum, result) => sum + result.bytes, 0);
-    const retries = results.reduce((sum, result) => sum + result.retries, 0);
+    const retried = results.reduce((sum, result) => sum + result.retried, 0);
     const where = results.length === 1 ? results[0]!.path : `${results.length} files (${results[0]!.path} …)`;
+    // One file: the time splits into preparing (reading the schema, fitting the models of the specification)
+    // and writing. A small run is mostly preparing, and its records per second say nothing about a large one.
+    const writing = results.length === 1 ? Math.min(results[0]!.milliseconds, milliseconds) : milliseconds;
+    const preparing = milliseconds - writing;
+    const rate = (over: number): string => `${Math.round((total / Math.max(over, 1)) * 1000).toLocaleString('en-US')} records/s`;
+    const timing = preparing >= 100 && preparing > 0.2 * milliseconds ? `${duration(preparing)} preparing, then ${rate(writing)}` : rate(milliseconds);
     note(
-      `Wrote ${total.toLocaleString('en-US')} simulated records to ${where}: ${size(bytes)} in ${duration(milliseconds)} (${Math.round((total / Math.max(milliseconds, 1)) * 1000).toLocaleString('en-US')} records/s)` +
-        (retries > 0 ? `; ${retries.toLocaleString('en-US')} records needed a second attempt` : ''),
+      `Wrote ${total.toLocaleString('en-US')} simulated records to ${where}: ${size(bytes)} in ${duration(milliseconds)} (${timing})` +
+        (retried > 0 ? `; ${retried === 1 ? '1 record' : `${retried.toLocaleString('en-US')} records`} needed a second attempt` : ''),
     );
   };
 
@@ -363,7 +369,8 @@ async function checkCommand(args: string[], streams: CliStreams): Promise<number
   const records = wholeNumber(values.records, 'records');
   if (records !== undefined) options.records = records;
   const planned = wholeNumber(values.plan, 'plan') ?? base.spec?.records;
-  if (planned !== undefined && Number.isInteger(planned)) options.planned = planned;
+  // A number of records that is none (the specification's, when it is wrong) is reported as such, not planned for.
+  if (planned !== undefined && Number.isInteger(planned) && planned >= 0) options.planned = planned;
   const report = check(options);
   if (typeof values.html === 'string') await writeText(values.html, renderReportHtml(report));
   if (typeof values.json === 'string') await writeText(values.json, `${JSON.stringify(report, null, 2)}\n`);

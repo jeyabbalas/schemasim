@@ -13,7 +13,7 @@ import { numberText, percentText } from './text.js';
 export interface HtmlOptions {
   /** Document title. Default: "Specification check — " and the schema's title. */
   title?: string;
-  /** Leave out the variables the specification does not mention. Default false. */
+  /** Leave out the variables the specification does not mention, unless they raised a remark. Default false. */
   specifiedOnly?: boolean;
 }
 
@@ -310,12 +310,12 @@ function kinds(variable: VariableReport): string {
 }
 
 function card(variable: VariableReport): string {
-  const mentioned = variable.how !== 'schema' || variable.missingSpecified !== undefined || variable.countSpecified !== undefined || variable.correlated !== undefined;
+  const mentioned = variable.mentioned;
   const type = [variable.type, variable.unit, variable.role].filter(Boolean).join(' · ');
   const parts: string[] = [];
   parts.push(`<header><h3>${esc(variable.path)}</h3><span class="type">${esc(type)}</span></header>`);
   if (variable.title) parts.push(`<p class="title">${esc(variable.title)}</p>`);
-  if (variable.specified.length > 0) parts.push(`<p class="spec"><b>Asked</b> (${esc(variable.how)}): ${esc(variable.specified.join('; '))}</p>`);
+  if (variable.specified.length > 0) parts.push(`<p class="spec"><b>${mentioned ? 'Asked' : 'By its role'}</b> (${esc(variable.how)}): ${esc(variable.specified.join('; '))}</p>`);
   else if (variable.how === 'schema') parts.push('<p class="spec none">Not specified: any value the schema allows.</p>');
   if (variable.countSpecified) parts.push(`<p class="spec"><b>Entries</b>: ${esc(variable.countSpecified)}</p>`);
   if (variable.missingSpecified) parts.push(`<p class="spec"><b>Missing</b>: ${esc(variable.missingSpecified)}</p>`);
@@ -366,7 +366,7 @@ export function renderReportHtml(report: CheckReport, options: HtmlOptions = {})
   tiles.push(tile('Errors', String(report.counts.errors)), tile('Warnings', String(report.counts.warnings)));
   if (generation) {
     tiles.push(tile('Speed', `${Math.round(generation.recordsPerSecond).toLocaleString('en-US')}/s`, generation.plannedSeconds !== undefined ? `about ${numberText(generation.plannedSeconds)} s for ${generation.planned!.toLocaleString('en-US')} records` : 'records per second'));
-    tiles.push(tile('Second attempts', `${generation.retries}`, generation.records > 0 ? `${percentText(generation.retries / generation.records)} of records` : ''));
+    tiles.push(tile('Second attempts', generation.retried.toLocaleString('en-US'), generation.records > 0 ? `${percentText(generation.retried / generation.records)} of records` : ''));
   }
   out.push(`<div class="tiles">${tiles.join('')}</div>`);
 
@@ -377,7 +377,7 @@ export function renderReportHtml(report: CheckReport, options: HtmlOptions = {})
   }
 
   const variables = options.specifiedOnly
-    ? report.variables.filter((variable) => variable.how !== 'schema' || variable.flags.length > 0 || variable.missingSpecified !== undefined || variable.countSpecified !== undefined)
+    ? report.variables.filter((variable) => variable.mentioned || variable.flags.length > 0)
     : report.variables;
   if (variables.length > 0) {
     out.push(`<h2>Variables: asked and simulated</h2>`);

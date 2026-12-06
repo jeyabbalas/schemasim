@@ -95,4 +95,4 @@ for (const example of EXAMPLES) {
 writeFileSync(join(out, 'examples.json'), JSON.stringify({ version: library.version, examples }));
 
 const size = (name) => `${(statSync(join(out, name)).size / 1024).toFixed(0)} kB`;
-console.log(`site/dist ready: schemasim.browser.js ${size('schemasim.browser.js')}, examples.json ${size('examples.json')}`);
+console.log(`${relative(root, out)} ready: schemasim.browser.js ${size('schemasim.browser.js')}, examples.json ${size('examples.json')}`);

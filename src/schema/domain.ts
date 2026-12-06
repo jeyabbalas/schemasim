@@ -547,22 +547,24 @@ export class Domains {
     if (ARRAY_KEYWORDS.some((k) => node[k] !== undefined)) and({ ...DOMAIN_ALL, arr: TRI_SOME });
     if (OBJECT_KEYWORDS.some((k) => node[k] !== undefined)) and({ ...DOMAIN_ALL, obj: TRI_SOME });
 
+    // An entry that is not a schema (a number, text, null) is left to the validator compiler,
+    // which refuses it with a message that names the keyword and where it is.
     if (Array.isArray(node.allOf)) {
-      for (const sub of node.allOf) and(this.of(sub as SchemaNode, base));
+      for (const sub of node.allOf) if (isSchemaNode(sub)) and(this.of(sub, base));
     }
     if (Array.isArray(node.anyOf)) {
       let any: Domain = DOMAIN_NONE;
-      for (const sub of node.anyOf) any = uniteDomains(any, this.of(sub as SchemaNode, base));
+      for (const sub of node.anyOf) if (isSchemaNode(sub)) any = uniteDomains(any, this.of(sub, base));
       and(any);
     }
     if (Array.isArray(node.oneOf)) {
-      and(this.exactlyOne(node.oneOf.map((sub) => this.of(sub as SchemaNode, base))));
+      and(this.exactlyOne(node.oneOf.filter(isSchemaNode).map((sub) => this.of(sub, base))));
     }
-    if (node.not !== undefined) and(complementDomain(this.of(node.not as SchemaNode, base)));
-    if (node.if !== undefined && (node.then !== undefined || node.else !== undefined)) {
-      const condition = this.of(node.if as SchemaNode, base);
-      const thenDomain = node.then !== undefined ? this.of(node.then as SchemaNode, base) : DOMAIN_ALL;
-      const elseDomain = node.else !== undefined ? this.of(node.else as SchemaNode, base) : DOMAIN_ALL;
+    if (isSchemaNode(node.not)) and(complementDomain(this.of(node.not, base)));
+    if (isSchemaNode(node.if) && (node.then !== undefined || node.else !== undefined)) {
+      const condition = this.of(node.if, base);
+      const thenDomain = isSchemaNode(node.then) ? this.of(node.then, base) : DOMAIN_ALL;
+      const elseDomain = isSchemaNode(node.else) ? this.of(node.else, base) : DOMAIN_ALL;
       and(
         uniteDomains(
           intersectDomains(condition, thenDomain),
@@ -586,6 +588,11 @@ export class Domains {
     if (approx) return { ...seen, approx: true };
     return intersectDomains(seen, complementDomain(repeated));
   }
+}
+
+/** Is this a schema at all: an object of keywords, or a boolean? */
+function isSchemaNode(node: unknown): node is SchemaNode {
+  return typeof node === 'boolean' || isObject(node);
 }
 
 /** Is this a (non-boolean) schema object? */

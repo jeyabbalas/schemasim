@@ -23,6 +23,8 @@ import type { Column, Sink, TableWriter, WriterOptions } from './types.js';
 
 /** Excel's grid: 1 048 576 rows (one of them our header) by 16 384 columns. */
 const MAX_ROWS = 1_048_576;
+/** The most records one sheet can hold: every row but the header row. */
+export const XLSX_MAX_RECORDS = MAX_ROWS - 1;
 const MAX_COLUMNS = 16_384;
 /** The most characters one cell can hold. */
 const MAX_CELL_CHARS = 32_767;

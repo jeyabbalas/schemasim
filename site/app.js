@@ -526,7 +526,7 @@ function lintSpec() {
     return;
   }
   engine.call('lint', { schemas, spec }).then(
-    ({ issues, mentioned }) => {
+    ({ issues, mentioned, total }) => {
       if (revision !== state.revision) return;
       const errors = issues.filter((issue) => issue.severity === 'error');
       const warnings = issues.filter((issue) => issue.severity === 'warning');
@@ -538,7 +538,7 @@ function lintSpec() {
       } else if (mentioned === 0 && !spec.missing && !spec.joint && !spec.correlations) {
         setStatus('spec-status', 'ok', 'No specification: every value is drawn evenly from what the schema allows.');
       } else {
-        setStatus('spec-status', 'ok', `The specification fits the schema (${mentioned} variable${mentioned === 1 ? '' : 's'} mentioned). Check it below to see what it does.`);
+        setStatus('spec-status', 'ok', `The specification fits the schema (${mentioned} of ${total} variables specified). Check it below to see what it does.`);
       }
     },
     (error) => {
@@ -720,7 +720,7 @@ function renderTiles(result) {
     tile('Columns', number.format(result.columns.length), 'nested values count as one'),
     tile('Time', secondsText(total), result.prepareMs > 150 ? `${secondsText(result.prepareMs)} of it preparing` : undefined),
     tile('Speed', `${number.format(Math.round((result.records / Math.max(result.writeMs, 1)) * 1000))}/s`, 'records per second'),
-    tile('Second attempts', number.format(result.retries), result.retries === 0 ? 'every record right at once' : 'records drawn again'),
+    tile('Second attempts', number.format(result.retried), result.retried === 0 ? 'every record right at once' : result.retried === 1 ? 'record drawn again' : 'records drawn again'),
     tile('As Parquet', bytesText(result.bytes.byteLength), 'the compact format for large tables'),
   );
 }

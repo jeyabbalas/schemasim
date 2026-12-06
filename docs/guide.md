@@ -201,7 +201,7 @@ Correlation is the right tool for measurements that go together without one bein
 "bmi": { "formula": "weight_kg / (height_cm / 100) ^ 2" }
 ```
 
-A derived variable should be derived in the simulation too. Then it is consistent with its inputs in every record, and it inherits their missingness: if `weight_kg` is missing, `bmi` gets its own missing code, exactly as in a real dataset. The formula language has arithmetic, comparisons, `cond ? a : b`, the usual functions and date arithmetic (`years(entry_date, exit_date)`). Formulas are interpreted by schemasim; they are never run as code.
+A derived variable should be derived in the simulation too. Then it is consistent with its inputs in every record, and it inherits their missingness: if `weight_kg` is missing, `bmi` gets its own missing code, exactly as in a real dataset. Where an input did not apply, the derived variable does not apply either: pack-years computed from a never-smoker's skipped answers take their "not applicable" code, not a missing one. The formula language has arithmetic, comparisons, `cond ? a : b`, the usual functions and date arithmetic (`years(entry_date, exit_date)`). Formulas are interpreted by schemasim; they are never run as code.
 
 The result is stored the way the variable is stored: rounded to its decimals, and checked against its range. A result outside the range makes the record be drawn again, which the check report counts.
 
@@ -244,8 +244,10 @@ Every model starts from a reference group: the people for whom every term is zer
 Papers give "41% had ever smoked" and a table of odds ratios. Nobody reports an intercept. With `prevalence` (or `mean` for linear and count models), schemasim simulates a pilot sample, collects the linear predictor of every record to which the question applies, and solves for the intercept that produces the overall figure. The odds ratios stay exactly as given. The check report prints the target and what was reached:
 
 ```text
-fitted to 41% with 1 (Yes): simulated 40.2%
+fitted to 41% with 1 (Yes): simulated 39.7%
 ```
+
+The two differ by sampling error and no more: in a pilot of 2,000 records a share of 41% has a standard error of about 1.1 percentage points. With `-n 100000` the same line reads 41.0%. The figure is the share among the records that hold an answer; the 1% who refused are set apart.
 
 If you do know the risk in the reference group, give `baseline` instead and no fitting takes place.
 
@@ -387,6 +389,8 @@ A visit every two years while under follow-up: someone followed for 3.4 years ha
 
 Fields that the schema marks as the key of an entry (`x-role: "entity key"`) are numbered 1, 2, 3 along the list, and those marked as its time (`x-role: "time key"`) rise from one entry to the next, without your asking. For schemas without these annotations, `"sequence": true` and `"ascending": true` do the same.
 
+Putting a list in order does not leave its entries at odds with themselves. Whatever an entry works out from a rising field follows the value the entry ends up with: the age at a visit computed from its date, a blood pressure modelled on that age, a rule of the schema that asks about it.
+
 ### Within-person correlation
 
 Draw each visit's weight independently and a person's weight will jump by 20 kg between visits. Repeated measurements of one person are alike. Give the person a level and let each measurement scatter around it:
@@ -502,6 +506,8 @@ Here `baseline` is the exposure prevalence among controls, which is the figure a
 
 **Clustered data.** Records are independent. A cluster effect can be approximated by giving each level of a cluster variable (a site, a region) its own term in a model, but there are no shared random effects across records.
 
+**Long format.** A table with one row per person and visit (an identifier that repeats, next to a time key) is simulated row by row like any other. Nothing ties the rows of one person together: their sex can change from row to row, and a person and visit can occur twice. Describe repeated observations as a list nested in the person's record, as schemify does, and reshape the result if you need the long form; that way the person exists once and the visits hang together.
+
 **Several tables.** One index schema describes one table. Repeated observations belong in nested lists within it. Where a study delivers separate tables linked by an identifier, simulate each from its own schema; identifiers are then not linked between them.
 
 ## 11. Check, then simulate
@@ -539,7 +545,7 @@ Decide by what the data are for, and stop there. Every level costs more to speci
 | Develop an analysis and see it recover a known effect | the outcome model, the exposure and its main confounders, realistic missingness |
 | Study a method (bias under MNAR, competing risks, measurement error) | the mechanism under study, exactly; the rest only as far as it matters to the method |
 
-A specification of twenty lines is typical. The Juniper Ridge example specifies 44 of 82 variables and fields and is deliberately on the heavy side.
+A specification of twenty lines is typical. The Juniper Ridge example specifies 55 of 82 variables and fields and is deliberately on the heavy side.
 
 ## 13. What simulated data are, and are not
 

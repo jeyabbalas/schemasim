@@ -7,6 +7,9 @@
  * unchanged in the browser and in Node. Accuracy targets are stated per function; as a
  * rule the results are good to a relative error of about 1e-13 or better, including in
  * the far tails, which is what inverse-CDF sampling from truncated distributions needs.
+ * The incomplete gamma and beta functions switch to asymptotic expansions near the mean
+ * once their parameters are large, so every function takes a bounded number of steps
+ * whatever its arguments.
  *
  * Conventions: `NaN` in gives `NaN` out, and arguments outside a function's domain give
  * `NaN` rather than throwing (parameter validation with readable messages happens one
@@ -20,6 +23,8 @@ const TINY = 1e-300;
 /** The smallest positive normal double. */
 const DBL_MIN = 2.2250738585072014e-308;
 const INV_SQRT_PI = 0.5641895835477563;
+/** 1 / √8. */
+const SQRT1_8 = Math.SQRT1_2 / 2;
 const SQRT_2PI = 2.5066282746310002;
 /** ln(sqrt(2π)). */
 const LN_SQRT_2PI = 0.9189385332046727;
@@ -62,8 +67,12 @@ function erfSmall(x: number): number {
   return (x * (num + ERF_A[3]!)) / (den + ERF_B[3]!);
 }
 
-/** erfc(y) · exp(y²) for y > 0.46875: the rational part of Cody's approximation, which varies slowly. */
+/**
+ * erfc(y) · exp(y²) for y >= 0, which varies slowly: beyond 0.46875 it is the rational part
+ * of Cody's approximation.
+ */
 function erfcScaled(y: number): number {
+  if (y <= 0.46875) return Math.exp(y * y) * (1 - erfSmall(y));
   if (y <= 4) {
     let num = ERF_C[8]! * y;
     let den = y;
@@ -396,11 +405,13 @@ export function binomialMass(x: number, n: number, p: number, q: number): number
 // ---------------------------------------------------------------------------------------
 
 /**
- * A safety net against endless loops. The series and continued fractions below need on
- * the order of 10·sqrt(a) terms in the worst case (argument near the mean), so this
- * covers shape parameters up to about 1e12.
+ * A safety net against endless loops, never reached in practice. Near the mean the series
+ * and continued fractions below need more terms the larger the parameters are, so from a
+ * fixed size on that region is handed to an asymptotic expansion instead. What is left for
+ * them takes at most some 2,500 terms (the series for P(a, x) at x = a just below 1e5) and
+ * usually a few dozen.
  */
-const MAX_ITERATIONS = 20_000_000;
+const MAX_ITERATIONS = 100_000;
 
 /** P(a, x) by its power series; converges quickly for x < a + 1. */
 function gammaSeries(a: number, x: number): number {
@@ -437,15 +448,76 @@ function gammaFraction(a: number, x: number): number {
   return a * poissonMass(a, x) * h;
 }
 
+// Temme's uniform asymptotic expansion for a large shape (N. M. Temme, "The asymptotic
+// expansion of the incomplete gamma functions", SIAM J. Math. Anal. 10 (1979) 757–766;
+// DLMF §8.12; the large-a method of DiDonato & Morris's GRATIO, ACM TOMS 12 (1986)):
+//
+//   Q(a, x) = ½ erfc(η √(a/2)) + R,     P(a, x) = ½ erfc(−η √(a/2)) − R,
+//   R = exp(−a η²/2) / √(2πa) · Σₖ cₖ(η) a⁻ᵏ,     ½ η² = λ − 1 − ln λ,   λ = x / a,
+//
+// with η taking the sign of x − a. The first term is the normal approximation and the sum
+// corrects it. Near x = a the series needs a number of terms that grows like sqrt(a) and
+// the continued fraction one that grows like its cube root; this costs the same for every a.
+//
+// The cₖ are smooth functions of η, defined by c₀ = 1/(λ − 1) − 1/η and
+// cₖ = (1/η) dcₖ₋₁/dη + γₖ/(λ − 1), where γₖ are the coefficients of the Stirling series
+// with alternating signs. Below are their power series in η as exact rationals (derived
+// by that recurrence in exact arithmetic; the leading ones are the d-coefficients tabulated
+// in GRATIO). They are cut off for a >= 1e5 and |x − a| <= a / 10, where |η| < 0.104: these
+// are the shortest tables for which everything left out, c₃ a⁻³ included, stays below 1e-17
+// of the result (it comes to 4e-18, against a rounding error of 1e-16).
+const TEMME_C0 = [
+  -1 / 3, 1 / 12, -2 / 135, 1 / 864, 1 / 2835, -139 / 777600, 1 / 25515, -571 / 261273600, -281 / 151559100,
+  163879 / 197522841600,
+];
+const TEMME_C1 = [-1 / 540, -1 / 288, 1 / 378, -77 / 77760, 1 / 4860, -1 / 2488320, -2743 / 151559100];
+const TEMME_C2 = [25 / 6048, -139 / 51840, 1 / 1296];
+/** The expansion is used for shapes from here up, */
+const TEMME_MIN_SHAPE = 1e5;
+/** … when x is within this fraction of a (beyond it the classical methods need few terms). */
+const TEMME_REACH = 0.1;
+
+/** Evaluate a polynomial with coefficients in ascending order. */
+function polynomial(c: readonly number[], x: number): number {
+  let sum = 0;
+  for (let i = c.length - 1; i >= 0; i--) sum = sum * x + c[i]!;
+  return sum;
+}
+
+/**
+ * The tail of the gamma distribution on x's side of the shape, by Temme's expansion:
+ * Q(a, x) when x >= a and P(a, x) when x < a, so the result is at most about one half and
+ * keeps its relative accuracy. For a >= TEMME_MIN_SHAPE and |x − a| <= TEMME_REACH · a.
+ */
+function gammaTemme(a: number, x: number): number {
+  // a η² / 2 is exactly the deviance term, which is computed without cancellation.
+  const d = deviance(a, x);
+  const side = x < a ? -1 : 1;
+  const eta = side * Math.sqrt((2 * d) / a);
+  const series = polynomial(TEMME_C0, eta) + (polynomial(TEMME_C1, eta) + polynomial(TEMME_C2, eta) / a) / a;
+  const correction = (side * series) / Math.sqrt(2 * Math.PI * a);
+  // ½ erfc(√d), sharing its factor exp(−d) with the correction when it has one.
+  const y = Math.sqrt(d);
+  if (y <= 0.46875) return 0.5 - 0.5 * erfSmall(y) + Math.exp(-d) * correction;
+  return y > ERFC_UNDERFLOW ? 0 : Math.exp(-d) * (0.5 * erfcScaled(y) + correction);
+}
+
+/** True where {@link gammaTemme} applies. */
+function inTemmeRange(a: number, x: number): boolean {
+  return a >= TEMME_MIN_SHAPE && Math.abs(x - a) <= TEMME_REACH * a;
+}
+
 /**
  * The regularized lower incomplete gamma function P(a, x) = γ(a, x) / Γ(a), for a > 0 and
  * x >= 0. Small values (the lower tail) keep their relative accuracy: about 1e-13, checked
- * against 90-digit references down to probabilities of 1e-290.
+ * against 90-digit references down to probabilities of 1e-290 and up to shapes of 1e8
+ * (within a tenth of a shape of 1e5 or more the expansion above is good to rounding error).
  */
 export function gammaP(a: number, x: number): number {
   if (!(a > 0 && a < Infinity) || !(x >= 0)) return NaN;
   if (x === 0) return 0;
   if (x === Infinity) return 1;
+  if (inTemmeRange(a, x)) return x < a ? gammaTemme(a, x) : 1 - gammaTemme(a, x);
   if (x < a + 1) return Math.min(1, gammaSeries(a, x));
   return Math.max(0, 1 - gammaFraction(a, x));
 }
@@ -460,6 +532,7 @@ export function gammaQ(a: number, x: number): number {
   if (!(a > 0 && a < Infinity) || !(x >= 0)) return NaN;
   if (x === 0) return 1;
   if (x === Infinity) return 0;
+  if (inTemmeRange(a, x)) return x < a ? 1 - gammaTemme(a, x) : gammaTemme(a, x);
   if (x < a + 1) return Math.max(0, 1 - gammaSeries(a, x));
   return Math.min(1, gammaFraction(a, x));
 }
@@ -567,12 +640,11 @@ export function betaPower(a: number, b: number, x: number, y: number): number {
  *
  * This is the even part of the textbook fraction (two of its terms per step) with the
  * cancellations worked out by hand: they collapse into λ = a − (a + b) x = (a + b) y − b,
- * which is taken from whichever of x and y is small. That keeps full accuracy when x is
- * within rounding distance of 1 while a is large, as for a t distribution with a huge
+ * which the caller takes from whichever of x and y is small. That keeps full accuracy when
+ * x is within rounding distance of 1 while a is large, as for a t distribution with a huge
  * number of degrees of freedom, where the textbook form loses several digits.
  */
-function betaFraction(a: number, b: number, x: number, y: number): number {
-  const lambda = x <= y ? a - (a + b) * x : (a + b) * y - b;
+function betaFraction(a: number, b: number, x: number, y: number, lambda: number): number {
   let f = (a * (1 + lambda)) / (a + 1);
   if (Math.abs(f) < TINY) f = TINY;
   let c = f;
@@ -594,28 +666,141 @@ function betaFraction(a: number, b: number, x: number, y: number): number {
   return 1 / f;
 }
 
+// The asymptotic expansion of DiDonato & Morris for large a and b (the same paper, routine
+// BASYM). Near the mean the continued fraction above needs a number of steps that grows
+// like the cube root of the parameters; this costs the same at every size. For x at or
+// below the mean, that is λ = a − (a + b) x >= 0,
+//
+//   I_x(a, b) = (2/√π) · exp(−f) · U · Σₙ dₙ wⁿ Jₙ,     f = a ρ(−λ/a) + b ρ(λ/b),
+//
+// where ρ(t) = t − ln(1 + t), so that exp(−f) is x^a y^b relative to its value at the
+// mean; U = exp(δ(a + b) − δ(a) − δ(b)) collects the Stirling errors δ of the three gamma
+// functions in B(a, b); w = 1 / √(m (1 + m/M)) for m and M the smaller and the larger of a
+// and b; and Jₙ = exp(f)/√8 · ∫ sⁿ exp(−s²/2) ds over s > √(2f) are moments of the normal
+// tail, with J₀ = (√π/4) exp(f) erfc(√f), J₁ = 1/√8 and Jₙ = (2f)^((n−1)/2)/√8 + (n − 1) Jₙ₋₂.
+// With d₀ = 1 the first term is the normal approximation ½ erfc(√f), and the rest corrects
+// it in powers of w. The coefficients dₙ come from the recurrences of the published
+// routine, reproduced below with its numbering.
+
+/** Orders of the expansion provided for; an even number, 20 in the published routine. */
+const ASYMPTOTIC_ORDERS = 20;
+/**
+ * The expansion is used when both parameters are at least this: the size from which it is
+ * faster than the continued fraction throughout its reach (it is at least as accurate from
+ * 100 up).
+ */
+const ASYMPTOTIC_MIN = 1e4;
+/** … and |λ| is at most this fraction of the smaller one (as published). */
+const ASYMPTOTIC_REACH = 0.03;
+// Work space for the coefficient recurrences, indexed from 1. Sharing it between calls is
+// safe because betaAsymptotic neither calls itself nor yields.
+const seriesA = new Float64Array(ASYMPTOTIC_ORDERS + 2);
+const seriesB = new Float64Array(ASYMPTOTIC_ORDERS + 2);
+const seriesC = new Float64Array(ASYMPTOTIC_ORDERS + 2);
+const seriesD = new Float64Array(ASYMPTOTIC_ORDERS + 2);
+
+/**
+ * I_x(a, b) by the asymptotic expansion, given λ = a − (a + b) x >= 0. For a and b of at
+ * least ASYMPTOTIC_MIN and λ within ASYMPTOTIC_REACH of the smaller, where the sum settles
+ * to rounding error within eight orders.
+ */
+function betaAsymptotic(a: number, b: number, lambda: number): number {
+  // a − λ and b + λ are (a + b) x and (a + b) y.
+  const f = deviance(a, a - lambda) + deviance(b, b + lambda);
+  const scale = Math.exp(-f);
+  if (scale === 0) return 0;
+  const small = Math.min(a, b);
+  const large = Math.max(a, b);
+  const h = small / large;
+  const r0 = 1 / (1 + h);
+  const r1 = (b - a) / large;
+  const w0 = 1 / Math.sqrt(small * (1 + h));
+  const z0 = Math.sqrt(f);
+  const z2 = f + f;
+
+  seriesA[1] = (2 / 3) * r1;
+  seriesC[1] = -0.5 * seriesA[1]!;
+  seriesD[1] = -seriesC[1]!;
+  let j0 = (0.25 / INV_SQRT_PI) * erfcScaled(z0);
+  let j1 = SQRT1_8;
+  let sum = j0 + seriesD[1]! * w0 * j1;
+
+  let s = 1;
+  let hn = 1;
+  let w = w0;
+  let znm1 = z0 * Math.SQRT2;
+  let zn = z2;
+  for (let n = 2; n <= ASYMPTOTIC_ORDERS; n += 2) {
+    hn *= h * h;
+    seriesA[n] = (2 * r0 * (1 + h * hn)) / (n + 2);
+    s += hn;
+    seriesA[n + 1] = (2 * r1 * s) / (n + 3);
+    for (let i = n; i <= n + 1; i++) {
+      const r = -0.5 * (i + 1);
+      seriesB[1] = r * seriesA[1]!;
+      for (let m = 2; m <= i; m++) {
+        let bsum = 0;
+        for (let j = 1; j < m; j++) bsum += (j * r - (m - j)) * seriesA[j]! * seriesB[m - j]!;
+        seriesB[m] = r * seriesA[m]! + bsum / m;
+      }
+      seriesC[i] = seriesB[i]! / (i + 1);
+      let dsum = 0;
+      for (let j = 1; j < i; j++) dsum += seriesD[i - j]! * seriesC[j]!;
+      seriesD[i] = -(dsum + seriesC[i]!);
+    }
+    j0 = SQRT1_8 * znm1 + (n - 1) * j0;
+    j1 = SQRT1_8 * zn + n * j1;
+    znm1 *= z2;
+    zn *= z2;
+    w *= w0;
+    const t0 = seriesD[n]! * w * j0;
+    w *= w0;
+    const t1 = seriesD[n + 1]! * w * j1;
+    sum += t0 + t1;
+    if (Math.abs(t0) + Math.abs(t1) <= EPS * sum) break;
+  }
+  const u = Math.exp(stirlingError(a + b) - stirlingError(a) - stirlingError(b));
+  return 2 * INV_SQRT_PI * scale * u * sum;
+}
+
 /**
  * The regularized incomplete beta function I_x(a, b) (`upper = false`) or its complement
  * 1 − I_x(a, b) (`upper = true`), given both x and y = 1 − x. Passing y separately lets a
  * caller that knows it exactly (for instance as t² / (ν + t²)) keep full precision when x
  * is within rounding distance of 1.
  *
- * The tail on the far side of the mean from x is computed directly and keeps its relative
- * accuracy (about 1e-13, checked against 90-digit references down to probabilities of
- * 1e-290); the other tail is its complement. The direct tail is the small one except when
- * a shape parameter is far below 1, so a tiny tail of such a distribution is only good to
- * an absolute 1e-16.
+ * The tail on the far side of the mean from x is computed directly, by the continued
+ * fraction or, near the mean once both parameters reach 1e4, by the asymptotic expansion,
+ * and keeps its relative accuracy (about 1e-13, checked against 90-digit references down
+ * to probabilities of 1e-290); the other tail is its complement. The direct tail is the
+ * small one except when a shape parameter is far below 1, so a tiny tail of such a
+ * distribution is only good to an absolute 1e-16.
+ *
+ * One limit comes from the arguments rather than the method. With large parameters the
+ * distribution is narrow, so that rounding x in its last place is already a step of about
+ * 1e-16 · x / σ standard deviations σ (1e-12 of one for parameters of 1e8), and a tail z
+ * standard deviations out changes by about 1 + |z| times that fraction of itself. Near the
+ * mean of such a distribution the result is that of an argument within a rounding error of
+ * the one given, rather than good to 1e-13.
  */
 export function betaTail(a: number, b: number, x: number, y: number, upper: boolean): number {
-  if (!(a > 0 && a < Infinity) || !(b > 0 && b < Infinity) || Number.isNaN(x) || Number.isNaN(y)) return NaN;
+  if (!(a > 0) || !(b > 0) || !(a + b < Infinity) || Number.isNaN(x) || Number.isNaN(y)) return NaN;
   if (x <= 0) return upper ? 1 : 0;
   if (y <= 0) return upper ? 0 : 1;
+  // (a + b) times the distance of x below the mean, from whichever of x and y is small.
+  const lambda = x <= y ? a - (a + b) * x : (a + b) * y - b;
+  const small = Math.min(a, b);
+  if (small >= ASYMPTOTIC_MIN && Math.abs(lambda) <= ASYMPTOTIC_REACH * small) {
+    const above = lambda < 0;
+    const value = above ? betaAsymptotic(b, a, -lambda) : betaAsymptotic(a, b, lambda);
+    return above === upper ? value : 1 - value;
+  }
   // The fraction converges on the side of the mean where the tail is the small one.
   const isUpper = !(x < (a + 1) / (a + b + 2));
   const power = betaPower(a, b, x, y);
   let value = 0;
   if (power > 0) {
-    value = power * (isUpper ? betaFraction(b, a, y, x) : betaFraction(a, b, x, y));
+    value = power * (isUpper ? betaFraction(b, a, y, x, -lambda) : betaFraction(a, b, x, y, lambda));
     if (value > 1) value = 1;
   }
   return isUpper === upper ? value : 1 - value;

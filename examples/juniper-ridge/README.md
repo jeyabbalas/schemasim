@@ -188,6 +188,33 @@ The `x-provenance` references follow the house style (`S01:<where>`), but the do
 | S03 | Enrolment clinic visit form | `S03:item 5` |
 | S04 | Follow-up and linkage protocol | `S04:section 3` |
 
+## Simulating it
+
+[`juniper-ridge.spec.json`](juniper-ridge.spec.json) is a worked specification for this package. It covers 55 of the 82 variables and fields; the rest keep their defaults (every allowed answer equally likely, skip patterns honoured, nothing missing).
+
+```bash
+schemasim check    examples/juniper-ridge/schemas -s examples/juniper-ridge/juniper-ridge.spec.json --html check.html
+schemasim simulate examples/juniper-ridge/schemas -s examples/juniper-ridge/juniper-ridge.spec.json -n 5000 -o juniper.parquet
+```
+
+| Topic | How the specification describes it |
+|---|---|
+| Demographics | marginal distributions; one or two ancestry groups per person; free-text occupations from a short list |
+| Anthropometry | height by sex; a latent usual weight that rises with height; `bmi` by formula; waist from a linear model on `bmi` and sex |
+| Tobacco | `ever_smoked` from a logistic model given its prevalence and odds ratios; the questions behind it describe ever-smokers only; `pack_years` by formula |
+| Reproductive history | as many list entries as `number_of_pregnancies` says, with ages that rise along the list; menopausal status by age group |
+| Health | self-rated health from an ordinal model on age and a latent frailty; hypertension, then diabetes given hypertension and `bmi` |
+| Follow-up and outcomes | latent times to cancer and to death, with hazard ratios (below) |
+| Missing data | pulse missing completely at random; income missing at random, more often with less education; waist missing more often in the online mode |
+
+**The follow-up is built the way it arises.** Every participant has a latent time to a first cancer and a latent time to death from another cause, each a Weibull model with hazard ratios for age, smoking and the rest. Those who are diagnosed also get a survival time after diagnosis that is shorter for late stages and for lung cancer. From these times come `cancer_diagnosis`, `cancer_diagnosis_date`, `vital_status`, `cause_of_death` and `followup_years`, so they agree in every record:
+
+- `followup_years` is the time from 1 January 2013 to the diagnosis date, to death, or to 31 December 2023, whichever came first, exactly as its `x-derivation` says;
+- nobody is diagnosed after they died, and people diagnosed at a late stage die sooner and mostly of cancer;
+- follow-up visits take place once a year on the participant's own date, until the participant stops coming or dies; a visit reports a new cancer exactly once, at the first visit after the registry's date, and names the registry's site.
+
+The frailty also enters self-rated health at baseline and at every visit. That makes a participant's answers go together over the years, and it makes poor self-rated health at baseline a predictor of death, as it is in real cohorts, although the specification never links the two directly. The visit weights scatter around the participant's usual weight in the same way.
+
 ## Checking the package
 
 From the repository root:

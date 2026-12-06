@@ -274,7 +274,10 @@ function asSchema(value: unknown, path: string, keyword: string): SchemaNode {
 
 function schemaList(value: unknown, path: string, keyword: string): SchemaNode[] {
   if (!Array.isArray(value)) throw malformed(path, keyword, 'an array of schemas');
-  return value.map((member) => asSchema(member, path, keyword));
+  return value.map((member, i) => {
+    if (typeof member === 'boolean' || isObject(member)) return member;
+    throw malformed(path, keyword, `an array of schemas (objects or booleans); entry ${i + 1} is ${JSON.stringify(member) ?? typeof member}`);
+  });
 }
 
 function schemaMap(value: unknown, path: string, keyword: string): Array<[string, SchemaNode]> {

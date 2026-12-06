@@ -833,6 +833,8 @@ function discreteDistribution(core: DiscreteCore): Distribution {
     }
     while (high - low > 1) {
       const mid = low + Math.floor((high - low) / 2);
+      // Beyond 2^53 not every integer is a number: once the midpoint is one of the ends, they are neighbours.
+      if (mid <= low || mid >= high) break;
       if (reached(mid)) high = mid;
       else low = mid;
     }

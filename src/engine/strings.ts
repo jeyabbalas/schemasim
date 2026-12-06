@@ -241,6 +241,24 @@ const FORMAT_GENERATORS: Record<string, (rng: Rng) => string> = {
   regex: () => '^[a-z]+$',
 };
 
+/** An e-mail address of at most `room` characters: a shorter name, then a shorter domain. */
+function compactEmail(rng: Rng, room: number): string {
+  const domain = room >= 17 ? 'example.org' : room >= 9 ? 'ex.org' : 'x.io';
+  const name = `${WORDS[rng.int(WORDS.length)]}${rng.int(100)}`;
+  return `${name.slice(0, Math.max(1, room - domain.length - 1))}@${domain}`;
+}
+
+/** Shorter spellings, for when the usual example of a format does not fit the schema's `maxLength`. */
+const COMPACT_FORMATS: Record<string, (rng: Rng, room: number) => string> = {
+  email: compactEmail,
+  'idn-email': compactEmail,
+  hostname: (rng, room) => `${WORDS[rng.int(WORDS.length)]!.slice(0, Math.max(1, room - 3))}.io`,
+  uri: (rng, room) => `urn:x:${rng.int(10 ** Math.max(1, Math.min(6, room - 6)))}`,
+  iri: (rng, room) => `urn:x:${rng.int(10 ** Math.max(1, Math.min(6, room - 6)))}`,
+  'uri-reference': (rng, room) => `/${rng.int(10 ** Math.max(1, Math.min(6, room - 1)))}`,
+  'json-pointer': (rng, room) => `/${rng.int(10 ** Math.max(1, Math.min(6, room - 1)))}`,
+};
+
 export interface TextHints {
   /** Title, description and unit of the variable, used to resolve ambiguous date layouts and plausible ranges. */
   text: string;
@@ -380,9 +398,19 @@ export function planText(set: StrSet, hints: TextHints): TextSampler {
 
   const generator = format !== undefined ? FORMAT_GENERATORS[format] : undefined;
   if (generator) {
-    return { kind: 'format', describe: `${format} strings`, size: Infinity, draw: (rng) => redraw(() => generator(rng), accepts, format!) };
+    // Where the schema caps the length below the usual example, a shorter spelling of the format is used.
+    const compact = lang.maxLength !== Infinity ? COMPACT_FORMATS[format!] : undefined;
+    const room = lang.maxLength;
+    const fitted = compact
+      ? (rng: Rng): string => {
+          const text = generator(rng);
+          return text.length <= room ? text : compact(rng, room);
+        }
+      : generator;
+    return { kind: 'format', describe: `${format} strings`, size: Infinity, draw: (rng) => redraw(() => fitted(rng), accepts, format!) };
   }
-  const minLength = Math.max(lang.minLength, 1);
+  // Free text has at least one character, unless the schema allows only the empty string (maxLength 0).
+  const minLength = Math.max(lang.minLength, Math.min(1, lang.maxLength));
   const maxLength = Math.max(minLength, Math.min(lang.maxLength, 40));
   return {
     kind: 'text',

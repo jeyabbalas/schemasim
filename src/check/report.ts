@@ -10,8 +10,8 @@
 import type { RecordPlan } from '../engine/record.js';
 import { Diagnostics, type Choice, type Marginal } from '../engine/types.js';
 import { LookupPlan, type ValuePlan } from '../engine/value.js';
-import { SchemaSimError } from '../errors.js';
-import { valueKey, type Json, type JsonObject } from '../json.js';
+import { SchemaSimError, asSchemaSimError } from '../errors.js';
+import { isObject, valueKey, type Json, type JsonObject } from '../json.js';
 import type { Cond } from '../schema/cond.js';
 import type { ValueKind } from '../schema/kinds.js';
 import { Simulator, type SimulatorOptions } from '../simulate.js';
@@ -26,7 +26,12 @@ export interface CheckOptions {
   records?: number;
   /** Records kept in the report as examples. Default 5. */
   sample?: number;
-  /** The number of records the real simulation will have, for the time estimate. */
+  /**
+   * The number of records the real simulation will have. The time estimate is for it, and when
+   * the table cannot have that many records the report says so as an error, in the words of
+   * the error that simulating would throw. Without it the report answers for the
+   * specification's `records`, else for the default number of records, and gives no estimate.
+   */
   planned?: number;
 }
 
@@ -76,6 +81,11 @@ export interface VariableReport {
   required: boolean;
   /** Where the values come from. */
   how: How;
+  /**
+   * Whether the specification says anything about the variable. False when the schema alone
+   * decides it, which includes identifiers and entry numbers that follow from their role.
+   */
+  mentioned: boolean;
   /** The specification in words. */
   specified: string[];
   /** Variables the entry reads. */
@@ -131,7 +141,10 @@ export interface GenerationReport {
   milliseconds: number;
   recordsPerSecond: number;
   attempts: number;
+  /** Attempts that did not yield a record (one record may account for several). */
   retries: number;
+  /** Records that needed more than one attempt. */
+  retried: number;
   deadEnds: Array<[path: string, count: number]>;
   outOfRange: Array<{ path: string; count: number; example: Json }>;
   unmasked: Array<[path: string, count: number]>;
@@ -379,6 +392,7 @@ function buildVariable(
     isVariable,
     required,
     how: note?.how ?? (plan.source?.sequence ? 'sequence' : plan.source?.capacity !== undefined ? 'identifier' : 'schema'),
+    mentioned: note !== undefined,
     specified: note?.summary ?? [],
     reads: note?.reads ?? [],
     n,
@@ -576,9 +590,14 @@ function buildVariable(
     const { specified, simulated } = report.missing;
     const se = Math.sqrt(Math.max(specified * (1 - specified), 1e-6) / applicable);
     if (Math.abs(simulated - specified) > Math.max(0.02, 4 * se)) {
+      // A derived value is recomputed from the data as reported: it has more missing values than its own rate by design.
+      const because =
+        report.how === 'formula' && simulated > specified
+          ? 'A value computed by a formula is also missing wherever one of its inputs is.'
+          : 'Rules of the schema decide some of them (a value that a rule requires cannot go missing; a missing gate can leave a dependent question unanswerable).';
       flags.push({
         severity: 'warning',
-        message: `${percent(simulated)} of applicable values are missing, against the ${percent(specified)} asked for. Rules of the schema decide some of them (a value that a rule requires cannot go missing; a missing gate can leave a dependent question unanswerable).`,
+        message: `${percent(simulated)} of applicable values are missing, against the ${percent(specified)} asked for. ${because}`,
       });
     }
   }
@@ -597,6 +616,12 @@ function top(map: Map<string, number>, limit = 12): Array<[string, number]> {
   return [...map].sort((a, b) => b[1] - a[1]).slice(0, limit);
 }
 
+/**
+ * How far past the pilot records are drawn to see whether a table whose rows must differ runs
+ * out of rows before the intended run is complete. Beyond it the check cannot tell.
+ */
+const DISTINCT_ROWS_PROBE = 100_000;
+
 /** Run the pilot and assemble the report for a simulator that was built. */
 export function buildReport(simulator: Simulator, options: CheckOptions = {}): CheckReport {
   const { engine, model } = simulator;
@@ -605,8 +630,28 @@ export function buildReport(simulator: Simulator, options: CheckOptions = {}): C
   const issues: Issue[] = [...simulator.issues];
   for (const warning of model.warnings) issues.push({ severity: 'warning', code: 'schema', path: '', message: warning });
 
+  // The run that counts: the one that is planned, else the specification's, else the default.
+  // What simulate() would refuse for it is an error here too, in the same words.
+  const specRecords = simulator.spec.records;
+  const ownRecords = typeof specRecords === 'number' && Number.isInteger(specRecords) && specRecords >= 0 ? specRecords : undefined;
+  const intended = options.planned ?? ownRecords ?? (specRecords === undefined ? simulator.defaultRecords : undefined);
+  let feasible = true;
+  if (intended !== undefined) {
+    try {
+      simulator.checkCount(intended);
+    } catch (error) {
+      if (!(error instanceof SchemaSimError)) throw error;
+      feasible = false;
+      // At "records" when the number is the specification's own.
+      const fromSpec = ownRecords !== undefined && (options.planned === undefined || options.planned === ownRecords);
+      issues.push({ severity: 'error', code: error.code, path: fromSpec ? 'records' : '', message: error.message });
+    }
+  }
+
+  // The pilot is as large as asked, or as large as the table can be.
   const wanted = options.records ?? 2000;
   const count = Math.max(Math.min(wanted, model.maxItems, engine.capacity), 0);
+  const total = Math.max(count, feasible && intended !== undefined ? intended : 0);
   const walker = new Walker();
   const diagnostics = new Diagnostics();
   const sample: JsonObject[] = [];
@@ -617,16 +662,35 @@ export function buildReport(simulator: Simulator, options: CheckOptions = {}): C
   const hasErrors = issues.some((issue) => issue.severity === 'error');
   try {
     for (; done < count; done++) {
-      const record = engine.record(done, diagnostics);
+      const record = simulator.pilotRecord(done, total, diagnostics);
       if (sample.length < keep) sample.push(record);
       walker.record(engine.root, record);
     }
   } catch (error) {
-    if (!(error instanceof SchemaSimError)) throw error;
-    failure = error.message;
-    issues.push({ severity: 'error', code: 'generation', path: '', message: error.message });
+    // A table whose rows must differ can run out of rows: that ends the pilot, and it is an
+    // error only when the intended run needs more of them than there are.
+    const exhausted = error instanceof SchemaSimError && isObject(error.details) && typeof error.details.distinctRecords === 'number';
+    if (!exhausted || !feasible || intended === undefined || done < intended) {
+      // Anything else that stops the pilot would stop the simulation: it is reported, never thrown.
+      failure = asSchemaSimError(error, 'generation', `Record ${done} could not be simulated`).message;
+      issues.push({ severity: 'error', code: 'generation', path: '', message: failure });
+    }
   }
   const milliseconds = performance.now() - started;
+
+  // Rows that must differ can also run out after the pilot has ended. Only drawing on to the
+  // size of the intended run tells whether it can be had; those records are not looked at.
+  if (failure === undefined && feasible && intended !== undefined && done === count && intended > count && simulator.comparesRows(total)) {
+    const unseen = new Diagnostics();
+    const end = Math.min(intended, DISTINCT_ROWS_PROBE);
+    let next = count;
+    try {
+      for (; next < end; next++) simulator.pilotRecord(next, total, unseen);
+    } catch (error) {
+      failure = asSchemaSimError(error, 'generation', `Record ${next} could not be simulated`).message;
+      issues.push({ severity: 'error', code: 'generation', path: '', message: failure });
+    }
+  }
 
   // Variables, in schema order with nested ones after their container.
   const variables: VariableReport[] = [];
@@ -743,8 +807,8 @@ export function buildReport(simulator: Simulator, options: CheckOptions = {}): C
           if (result.n < 3) continue;
           correlations.push({ a, b, method, specified, simulated: result.rho, n: result.n });
         }
-      } catch (error) {
-        if (!(error instanceof SchemaSimError)) throw error;
+      } catch {
+        // The pilot made these records once already; if they cannot be made again there is nothing to compare.
       }
     }
   }
@@ -768,22 +832,24 @@ export function buildReport(simulator: Simulator, options: CheckOptions = {}): C
     recordsPerSecond: milliseconds > 0 ? (done / milliseconds) * 1000 : 0,
     attempts: diagnostics.attempts,
     retries: diagnostics.retries,
+    retried: diagnostics.retried,
     deadEnds: top(diagnostics.deadEnds),
     outOfRange: top(diagnostics.outOfRange).map(([path, n]) => ({ path, count: n, example: diagnostics.outOfRangeExamples.get(path) ?? null })),
     unmasked: top(diagnostics.unmasked),
     duplicateRows: diagnostics.duplicateRows,
   };
   if (failure !== undefined) generation.failure = failure;
-  if (options.planned !== undefined && generation.recordsPerSecond > 0) {
+  // No estimate for a run that cannot be made.
+  if (options.planned !== undefined && feasible && failure === undefined && generation.recordsPerSecond > 0) {
     generation.planned = options.planned;
     generation.plannedSeconds = options.planned / generation.recordsPerSecond;
   }
-  if (done > 0 && diagnostics.retries / done > 0.05) {
+  if (done > 0 && diagnostics.retried / done > 0.05) {
     issues.push({
       severity: 'warning',
       code: 'retries',
       path: '',
-      message: `${percent(diagnostics.retries / done)} of records needed more than one attempt (${generation.deadEnds.map(([path, n]) => `${path}: ${n}`).join(', ') || 'see the details'}). The data are still valid, but generation is slower and the retried records are not a random subset.`,
+      message: `${percent(diagnostics.retried / done)} of records needed more than one attempt (${generation.deadEnds.map(([path, n]) => `${path}: ${n}`).join(', ') || 'see the details'}). The data are still valid, but generation is slower and the retried records are not a random subset.`,
       hint: 'A variable was left without an allowed value after others were drawn; look for specified values that contradict a rule.',
     });
   }
@@ -797,7 +863,15 @@ export function buildReport(simulator: Simulator, options: CheckOptions = {}): C
     });
   }
 
-  const order = engine.root.order.map((node) => engine.root.plans[node]?.model.path ?? `(${engine.root.latents[node - engine.root.plans.length]?.name ?? 'latent'})`);
+  const order: string[] = [];
+  for (const node of engine.root.order) {
+    const plan = engine.root.plans[node];
+    if (plan) order.push(plan.model.path);
+    else {
+      const latent = engine.root.latents[node - engine.root.plans.length];
+      if (!latent?.internal) order.push(`(${latent?.name ?? 'latent'})`);
+    }
+  }
   const report: CheckReport = {
     ok: !hasErrors && failure === undefined,
     issues,
@@ -809,7 +883,7 @@ export function buildReport(simulator: Simulator, options: CheckOptions = {}): C
     sample,
     counts: {
       variables: variables.length,
-      specified: variables.filter((variable) => variable.how !== 'schema' || variable.missingSpecified !== undefined || variable.countSpecified !== undefined).length,
+      specified: variables.filter((variable) => variable.mentioned).length,
       errors: issues.filter((issue) => issue.severity === 'error').length,
       warnings: issues.filter((issue) => issue.severity === 'warning').length + variables.reduce((sum, variable) => sum + variable.flags.filter((flag) => flag.severity === 'warning').length, 0),
     },
@@ -822,8 +896,9 @@ export function buildReport(simulator: Simulator, options: CheckOptions = {}): C
 
 /**
  * Check a specification against a schema: list what is wrong with it and, when it can be
- * simulated at all, simulate a pilot sample and compare it with what was asked. Never throws
- * for a faulty specification — the problems are in the report.
+ * simulated at all, simulate a pilot sample and compare it with what was asked. Never throws,
+ * whatever the specification or the schema: the problems are in the report, and `ok` is false
+ * whenever simulating with the same options would throw.
  */
 export function check(options: SimulatorOptions & CheckOptions): CheckReport {
   const { records, sample, planned, ...rest } = options;
@@ -831,15 +906,28 @@ export function check(options: SimulatorOptions & CheckOptions): CheckReport {
   if (records !== undefined) checkOptions.records = records;
   if (sample !== undefined) checkOptions.sample = sample;
   if (planned !== undefined) checkOptions.planned = planned;
+  // Whatever goes wrong, with the schema, the specification or anything they lead to, is an
+  // error of the report: this is the function to call on input that is not trusted.
+  const failed = (error: unknown, doing: string): CheckReport => {
+    const known = asSchemaSimError(error, 'spec', doing);
+    // An error that lists its problems is reported problem by problem, as it would be thrown.
+    const details = known.details as { issues?: unknown } | null | undefined;
+    const listed = Array.isArray(details?.issues) ? (details.issues as Issue[]) : [];
+    const issues: Issue[] = listed.some((issue) => issue.severity === 'error') ? listed : [{ severity: 'error', code: known.code, path: '', message: known.message }];
+    const count = (severity: Issue['severity']): number => issues.filter((issue) => issue.severity === severity).length;
+    return { ok: false, issues, variables: [], rules: [], correlations: [], order: [], sample: [], counts: { variables: 0, specified: 0, errors: count('error'), warnings: count('warning') } };
+  };
   let simulator: Simulator;
   try {
     simulator = new Simulator({ ...rest, lenient: true });
   } catch (error) {
-    if (!(error instanceof SchemaSimError)) throw error;
-    const issue: Issue = { severity: 'error', code: error.code, path: '', message: error.message };
-    return { ok: false, issues: [issue], variables: [], rules: [], correlations: [], order: [], sample: [], counts: { variables: 0, specified: 0, errors: 1, warnings: 0 } };
+    return failed(error, 'The specification could not be checked');
   }
-  return buildReport(simulator, checkOptions);
+  try {
+    return buildReport(simulator, checkOptions);
+  } catch (error) {
+    return failed(error, 'The report of the check could not be made');
+  }
 }
 
 export type { Choice };

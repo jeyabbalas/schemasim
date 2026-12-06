@@ -8,7 +8,7 @@
 import { variableTypeOf, type VariableType } from './check/report.js';
 import { numberText } from './check/text.js';
 import { LookupPlan, type ValuePlan } from './engine/value.js';
-import type { Json } from './json.js';
+import { isObject, type Json } from './json.js';
 import type { StrSet } from './schema/domain.js';
 import type { KindSource, ValueKind } from './schema/kinds.js';
 import type { RuleType } from './schema/model.js';
@@ -100,7 +100,8 @@ function describeVariable(plan: ValuePlan, path: string, isVariable: boolean, re
   const model = plan.model;
   const out: VariableDescription = {
     path,
-    depth: (path.match(/\[\]|\.\*|\./g) ?? []).length,
+    // One step per part of the name after the first: `.field`, `["an odd name"]`, `[]`, `[2]`, `.*`.
+    depth: Math.max((path.match(/\["(?:[^"\\]|\\.)*"\]|\[\d*\]|\.\*|\.[^.[]+|^[^.[]+/g) ?? []).length - 1, 0),
     type: variableTypeOf(plan),
     isVariable,
     required,
@@ -157,7 +158,7 @@ function describeVariable(plan: ValuePlan, path: string, isVariable: boolean, re
   const source = plan.source;
   if (source?.sequence) out.byDefault = 'numbers the entries of its list: 1, 2, 3…';
   else if (source?.capacity !== undefined) out.byDefault = 'a different value in every record';
-  else if (out.type === 'list') out.byDefault = 'a few entries (every allowed length up to five equally likely)';
+  else if (out.type === 'list') out.byDefault = 'a few entries (every allowed length from the minimum up to five more, equally likely)';
   else if (out.type === 'group') out.byDefault = 'its fields, each by its own default';
   else if (out.type === 'lookup') out.byDefault = 'a few keys, each with a value';
   else if (substantive === 0) out.byDefault = 'no substantive value is allowed: always a code';
@@ -178,14 +179,16 @@ export function describeSimulator(simulator: Simulator): SchemaDescription {
     if (variable?.forbidden) continue;
     variables.push(describeVariable(target.plan, target.path, target.isVariable, variable?.required ?? true, variable?.group));
   }
-  // An ascending field is decided on the list, not on the field's own plan.
+  // Rising fields are decided on the list, not on the field's own plan; a list may have several.
+  const rises = new Set<string>();
   for (const plan of engine.allValuePlans()) {
     for (const cell of plan.cells) {
-      if (cell.type !== 'array' || !cell.plan.ascending) continue;
-      const rising = cell.plan.ascending.plan.model.path;
-      const described = variables.find((variable) => variable.path === rising);
-      if (described) described.byDefault = `rises from one entry of the list to the next; ${described.byDefault}`;
+      if (cell.type !== 'array') continue;
+      for (const rising of cell.plan.rising) rises.add(rising.plan.model.path);
     }
+  }
+  for (const described of variables) {
+    if (rises.has(described.path)) described.byDefault = `rises from one entry of the list to the next; ${described.byDefault}`;
   }
   const rules: RuleDescription[] = [];
   for (const record of engine.allRecordPlans()) {
@@ -217,12 +220,12 @@ export function describeSimulator(simulator: Simulator): SchemaDescription {
  * (reclassified codes) and `root`; nothing else of it is used, and its errors do not matter here.
  */
 export function describe(options: SimulatorOptions): SchemaDescription {
-  const spec = options.spec;
-  const reduced: SimulatorOptions = { ...options, lenient: true, calibrationRecords: 0 };
-  if (spec !== undefined) {
-    reduced.spec = {};
-    if (spec.kinds !== undefined) reduced.spec.kinds = spec.kinds;
-    if (spec.root !== undefined) reduced.spec.root = spec.root;
+  const spec: unknown = options.spec;
+  const reduced: SimulatorOptions = { ...options, lenient: true, calibrationRecords: 0, spec: {} };
+  // Whatever else the specification holds, or is, does not matter here.
+  if (isObject(spec)) {
+    if (spec.kinds !== undefined) reduced.spec!.kinds = spec.kinds as NonNullable<SimulatorOptions['spec']>['kinds'];
+    if (spec.root !== undefined) reduced.spec!.root = spec.root as string;
   }
   return describeSimulator(new Simulator(reduced));
 }

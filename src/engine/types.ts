@@ -75,6 +75,12 @@ export interface Dynamic {
   dist?: Distribution;
   /** Replaces the weights of the marginal's choices (same order). */
   weights?: Float64Array;
+  /**
+   * Marks the choices (same order) that lie along the record's distribution: the numbers of a range, and a
+   * labelled number beside it that was given no share of its own (0 for "none"). Together they keep the weight
+   * they have, and share it as the distribution says.
+   */
+  along?: Uint8Array;
 }
 
 /** A value computed from other values (formulas, identifiers, sequence numbers). */
@@ -82,6 +88,11 @@ export interface Computed {
   kind: 'computed';
   /** `undefined`: could not be computed for this record (an input is not a substantive value). */
   value: Json | undefined;
+  /**
+   * With no value: an input holds a missing code and none a "not applicable" code, so the value is missing
+   * rather than not applicable. Unset, a value that cannot be computed takes a "not applicable" code first.
+   */
+  missing?: boolean;
 }
 
 export type Selection = Marginal | Dynamic | Computed;
@@ -112,6 +123,8 @@ export interface Latent {
   name: string;
   parents: number[];
   draw(frame: Frame, gen: Gen): Json | undefined;
+  /** A helper the specification did not ask for by name; left out of the order of drawing that is shown. */
+  internal?: boolean;
 }
 
 /** Marks a value to be left out of the record instead of coded. */
@@ -139,6 +152,8 @@ export class Diagnostics {
   records = 0;
   /** Record attempts, including the successful ones. */
   attempts = 0;
+  /** Records that needed more than one attempt. */
+  retried = 0;
   /** Attempts abandoned because a variable had no allowed value left, by variable path. */
   deadEnds = new Map<string, number>();
   /** Draws where the requested distribution had no allowed value and the schema default was used, by variable path. */
@@ -159,7 +174,7 @@ export class Diagnostics {
     map.set(key, (map.get(key) ?? 0) + 1);
   }
 
-  /** Attempts that did not yield a record. */
+  /** Attempts that did not yield a record. One record may account for several: see `retried` for the records. */
   get retries(): number {
     return this.attempts - this.records;
   }
@@ -173,6 +188,8 @@ export interface Gen {
   diagnostics: Diagnostics;
   /** A pilot run is in progress: sources are told the values that were settled. */
   observing: boolean;
+  /** The entries of a list are being drawn a second time, its rising values held in order: what the first time counted is not counted again. */
+  replaying: boolean;
 }
 
 export interface EngineOptions {

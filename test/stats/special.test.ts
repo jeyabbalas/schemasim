@@ -186,7 +186,15 @@ describe('standard normal distribution', () => {
     expect(normCdf(-Infinity)).toBe(0);
     expect(normCdf(Infinity)).toBe(1);
     expect(normSf(Infinity)).toBe(0);
+    expect(normSf(-Infinity)).toBe(1);
     expect(normCdf(-40)).toBe(0);
+    expect(normSf(40)).toBe(0);
+    // Just short of underflow the tail is a subnormal number, small but still positive.
+    expect(normCdf(-38.4)).toBeGreaterThan(0);
+    expect(normCdf(-38.4)).toBeLessThan(1e-320);
+    expect(normPdf(Infinity)).toBe(0);
+    expect(normPdf(-1e200)).toBe(0);
+    expect(normPdf(NaN)).toBeNaN();
   });
 });
 
@@ -379,6 +387,39 @@ describe('incomplete gamma function', () => {
     });
   });
 
+  it('matches exact reference values for shapes up to 1e8, where an asymptotic expansion takes over near the mean', () => {
+    const { a, x, lower, upper } = exact.gammaLargeShape;
+    a.forEach((shape, i) => {
+      // The expansion is held to rounding error: a tail is formed through an exponential,
+      // which magnifies the rounding of its argument by |ln p|. Just below a shape of 1e5,
+      // and further than a tenth of the shape from it, the series and the continued
+      // fraction are still at work, with thousands of terms each adding its own rounding.
+      const expansion = shape >= 1e5 && Math.abs(x[i]! - shape) <= 0.1 * shape;
+      const tolerance = expansion ? 3e-15 * Math.max(1, -Math.log(Math.min(lower[i]!, upper[i]!))) : 5e-13;
+      expectClose(gammaP(shape, x[i]!), lower[i]!, tolerance, `gammaP(${shape}, ${x[i]!})`);
+      expectClose(gammaQ(shape, x[i]!), upper[i]!, tolerance, `gammaQ(${shape}, ${x[i]!})`);
+    });
+  });
+
+  it('follows the Edgeworth expansion of the gamma distribution, to rounding error for shapes from 1e10 to 1e18', () => {
+    // A gamma variable has skewness 2/√a and excess kurtosis 6/a. Two correction terms to
+    // the normal approximation leave an error of order a^(−3/2), which the smaller shapes
+    // confirm; from 1e10 on that is below rounding error, which makes this an independent
+    // check where exact arithmetic is out of reach.
+    for (const a of [1e5, 1e6, 1e8, 1e10, 1e12, 1e15, 1e18]) {
+      for (const target of [-3, -1, -0.2, 0, 0.4, 1.7, 3]) {
+        const x = a + target * Math.sqrt(a);
+        const z = (x - a) / Math.sqrt(a);
+        const first = (z * z - 1) / 3;
+        const second = (z ** 3 - 3 * z) / 4 + (z ** 5 - 10 * z ** 3 + 15 * z) / 18;
+        const expected = normCdf(z) - normPdf(z) * (first / Math.sqrt(a) + second / a);
+        const allowed = 0.1 * a ** -1.5 + 1e-15;
+        expectClose(gammaP(a, x), expected, 0, `gammaP(${a}, a + ${target} sd)`, allowed);
+        expectClose(gammaQ(a, x), 1 - expected, 0, `gammaQ(${a}, a + ${target} sd)`, allowed);
+      }
+    }
+  });
+
   it('reduces to closed forms for shape 1, shape 1/2 and whole-number shapes', () => {
     for (const x of [1e-12, 0.01, 0.4, 1, 1.9, 2.1, 7, 30, 300]) {
       expectClose(gammaP(1, x), -Math.expm1(-x), 1e-14, `P(1, ${x})`);
@@ -522,6 +563,74 @@ describe('incomplete beta function', () => {
     });
   });
 
+  it('matches exact reference values near the mean for parameters up to 1e9, where an asymptotic expansion takes over', () => {
+    // Parameters adding up to a power of two, so that (a + b) x is formed without rounding
+    // and nothing but the method is being measured. The expansion, used once both parameters
+    // reach 1e4, is held to rounding error (times |ln p| in the tails); the continued
+    // fraction below that takes a hundred steps here and is allowed a few times more.
+    const { a, b, x, lower, upper } = exact.betaLargeExact;
+    a.forEach((shape, i) => {
+      const rounding = Math.min(shape, b[i]!) >= 1e4 ? 3e-15 : 2e-14;
+      const tolerance = rounding * Math.max(1, -Math.log(Math.min(lower[i]!, upper[i]!)));
+      expectClose(betaInc(shape, b[i]!, x[i]!), lower[i]!, tolerance, `betaInc(${shape}, ${b[i]!}, ${x[i]!})`);
+      expectClose(betaIncUpper(shape, b[i]!, x[i]!), upper[i]!, tolerance, `betaIncUpper(${shape}, ${b[i]!}, ${x[i]!})`);
+    });
+  });
+
+  it('is as accurate as a rounded argument allows when the parameters are large', () => {
+    // With decimal parameters (a + b) x and (a + b) y are rounded, each by up to 2^-53 of
+    // itself: for the result, a step of up to 2^-53 · sqrt(ab / (a + b)) standard deviations,
+    // as if the argument were one rounding error away. A tail z standard deviations out
+    // changes by about 1 + |z| times such a step, relative to itself; four are allowed for.
+    const { a, b, x, lower, upper } = exact.betaLargeRounded;
+    a.forEach((shape, i) => {
+      const other = b[i]!;
+      const n = shape + other;
+      const sd = Math.sqrt((shape * other) / n);
+      const z = (shape - n * x[i]!) / sd;
+      const small = Math.min(lower[i]!, upper[i]!);
+      const conditioning = 4 * 2 ** -53 * (1 + Math.abs(z)) * sd;
+      const tolerance = 4e-15 * Math.max(1, -Math.log(small)) + conditioning;
+      // The larger tail is the complement of the smaller, so it inherits that absolute error.
+      const absolute = tolerance * small;
+      expectClose(betaInc(shape, other, x[i]!), lower[i]!, 2e-16, `betaInc(${shape}, ${other}, ${x[i]!})`, absolute);
+      expectClose(betaIncUpper(shape, other, x[i]!), upper[i]!, 2e-16, `betaIncUpper(${shape}, ${other}, ${x[i]!})`, absolute);
+    });
+  });
+
+  it('stays exact at the mean for parameters of any size, up to 1e300', () => {
+    for (const a of [1e4, 1e6, 1e9, 1e12, 1e15, 1e20, 1e30, 1e100, 1e300]) {
+      // Symmetric: the mean is the median.
+      expectClose(betaInc(a, a, 0.5), 0.5, 4e-16, `I_1/2(${a}, ${a})`);
+      expectClose(betaIncUpper(a, a, 0.5), 0.5, 4e-16, `1 − I_1/2(${a}, ${a})`);
+      // Skewed: I at the mean x₀ exceeds one half by (1 − 2x₀) / (3 sqrt(2π (a + b) x₀ (1 − x₀))),
+      // the leading term of the uniform expansion (DLMF §8.18(ii)), up to a relative 1/(a + b).
+      const excess = 0.5 / (3 * Math.sqrt(2 * Math.PI * 4 * a * 0.1875));
+      expectClose(betaInc(a, 3 * a, 0.25) - 0.5, excess, 2 / a, `I_1/4(${a}, ${3 * a}) − 1/2`, 4e-16);
+      expectClose(betaInc(3 * a, a, 0.75) - 0.5, -excess, 2 / a, `I_3/4(${3 * a}, ${a}) − 1/2`, 4e-16);
+    }
+    // One double either side of the mean of a distribution this narrow is far out in a tail.
+    expect(betaInc(1e300, 1e300, 0.5 - 2 ** -54)).toBe(0);
+    expect(betaInc(1e300, 1e300, 0.5 + 2 ** -53)).toBe(1);
+  });
+
+  it('tends to the incomplete gamma function when one parameter dwarfs the other: I_x(a, b) → P(a, b x)', () => {
+    // Two unrelated routes to the same number: for a >= 1e4 this side is the expansion in
+    // a and b, the other the series, continued fraction or expansion of the gamma function.
+    const b = 1e300;
+    for (const a of [50, 9999, 1e4, 1e6, 1e9]) {
+      for (const z of [-30, -8, -3, -1, -0.01, 0, 0.5, 2, 3, 8, 30]) {
+        const m = a + z * Math.sqrt(a);
+        const small = Math.min(gammaP(a, m), gammaQ(a, m));
+        if (!(m > 0) || small < 1e-290) continue;
+        // m / b and then b x are each rounded: two steps of 2^-53 · sqrt(a) standard deviations.
+        const tolerance = 2e-14 * Math.max(1, -Math.log(small)) + 2 * 2 ** -53 * (1 + Math.abs(z)) * Math.sqrt(a);
+        expectClose(betaInc(a, b, m / b), gammaP(a, m), 2e-16, `I(${a}, b) at ${z} sd`, tolerance * small);
+        expectClose(betaIncUpper(a, b, m / b), gammaQ(a, m), 2e-16, `1 − I(${a}, b) at ${z} sd`, tolerance * small);
+      }
+    }
+  });
+
   it('reduces to closed forms when a shape is 1 or both are 1/2', () => {
     for (const x of [1e-9, 0.02, 0.25, 0.5, 0.7, 0.96, 0.999999]) {
       for (const shape of [0.3, 1, 2, 7.5, 40]) {
@@ -597,6 +706,8 @@ describe('incomplete beta function', () => {
       expect(f(Infinity, 3, 0.5)).toBeNaN();
       expect(f(NaN, 3, 0.5)).toBeNaN();
       expect(f(2, 3, NaN)).toBeNaN();
+      // Parameters whose sum overflows.
+      expect(f(1e308, 1e308, 0.5)).toBeNaN();
     }
   });
 

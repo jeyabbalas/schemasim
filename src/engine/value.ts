@@ -150,6 +150,8 @@ const NO_NARROWINGS: readonly Narrowing[] = [];
 const NO_EXCLUSIONS: readonly number[] = [];
 /** For values that could not be computed because an input does not apply: "not applicable" first. */
 const TIERS_NOT_APPLICABLE: readonly ValueKind[] = ['structural', 'missing', 'value'];
+/** For values that could not be computed because an input is missing: a missing code first. */
+const TIERS_MISSING: readonly ValueKind[] = ['missing', 'structural', 'value'];
 /** Caches are cleared when they grow past this many entries (pathological rule sets). */
 const CACHE_LIMIT = 4096;
 const EMPTY_TABLE: DrawTable = { entries: [], upper: new Float64Array(0), total: 0, fallback: false };
@@ -437,12 +439,13 @@ export class ValuePlan {
   /** The table for whatever a source selected (not for computed values). */
   tableFor(selection: Marginal | Extract<Selection, { kind: 'dynamic' }>, restricted: Restricted): DrawTable {
     if (selection.kind === 'dynamic') {
-      return this.buildTable(selection.marginal, restricted, selection.dist ?? selection.marginal.dist, selection.weights);
+      return this.buildTable(selection.marginal, restricted, selection.dist ?? selection.marginal.dist, selection.weights, selection.along);
     }
     return this.table(selection, restricted);
   }
 
-  private buildTable(marginal: Marginal, restricted: Restricted, dist: Distribution | undefined, weights?: Float64Array): DrawTable {
+  private buildTable(marginal: Marginal, restricted: Restricted, dist: Distribution | undefined, weights?: Float64Array, along?: Uint8Array): DrawTable {
+    if (along && dist) return this.tableAlong(marginal, restricted, dist, weights, along);
     const entries: DrawEntry[] = [];
     marginal.choices.forEach((choice, i) => {
       const weight = weights ? weights[i]! : choice.weight;
@@ -450,6 +453,43 @@ export class ValuePlan {
       const entry = this.entry(choice, weight, restricted, dist, marginal);
       if (entry) entries.push(entry);
     });
+    if (entries.length > 0) return finishTable(entries, false);
+    return this.fallbackTable(restricted, !marginal.isDefault);
+  }
+
+  /**
+   * The table when some options lie along the record's distribution (`along`: the numbers of a range, and a
+   * labelled number beside it). Those keep together the weight they have and share it as the distribution says:
+   * each weighs the probability the distribution gives to the numbers it may still hold.
+   */
+  private tableAlong(marginal: Marginal, restricted: Restricted, dist: Distribution, weights: Float64Array | undefined, along: Uint8Array): DrawTable {
+    const entries: DrawEntry[] = [];
+    const lying: number[] = [];
+    let shared = 0;
+    let whole = 0;
+    for (let i = 0; i < marginal.choices.length; i++) {
+      const choice = marginal.choices[i]!;
+      const weight = weights ? weights[i]! : choice.weight;
+      if (!(weight > 0)) continue;
+      let entry: DrawEntry | undefined;
+      if (along[i]) {
+        const plan = this.cells[choice.cell]!;
+        shared += weight;
+        if (choice.value === undefined && plan.type === 'number') {
+          entry = this.entry(choice, 1, restricted, dist, marginal);
+          const allowed = entry?.kind === 'number' ? entry.sampler.mass : 0;
+          whole += restricted.signature === '' ? allowed : this.wholeMass(choice, dist, plan, marginal);
+          if (entry) entry.weight = allowed;
+        } else {
+          const mass = this.pointMass(choice, dist);
+          whole += mass;
+          if (mass > 0) entry = this.entry(choice, mass, restricted, dist, marginal);
+        }
+        if (entry) lying.push(entries.length);
+      } else entry = this.entry(choice, weight, restricted, dist, marginal);
+      if (entry) entries.push(entry);
+    }
+    for (const at of lying) entries[at]!.weight *= shared / whole;
     if (entries.length > 0) return finishTable(entries, false);
     return this.fallbackTable(restricted, !marginal.isDefault);
   }
@@ -473,15 +513,42 @@ export class ValuePlan {
 
   /**
    * Schema defaults among what is allowed: substantive values, else "not applicable" codes,
-   * else "missing" codes — or "not applicable" first when `notApplicable` is set.
+   * else "missing" codes. `first` puts the codes in front, for a value that could not be computed:
+   * "not applicable" codes first where an input did not apply, missing codes first where one is missing.
    * `counted` marks the table as a departure from what the user asked for.
    */
-  fallbackTable(restricted: Restricted, counted: boolean, notApplicable = false): DrawTable {
-    for (const tier of notApplicable ? TIERS_NOT_APPLICABLE : TIERS) {
+  fallbackTable(restricted: Restricted, counted: boolean, first: ValueKind = 'value'): DrawTable {
+    for (const tier of first === 'structural' ? TIERS_NOT_APPLICABLE : first === 'missing' ? TIERS_MISSING : TIERS) {
       const table = this.tierTable(restricted, tier);
       if (table.entries.length > 0) return counted ? { ...table, fallback: true } : table;
     }
     return EMPTY_TABLE;
+  }
+
+  /**
+   * Do the restrictions in force leave exactly one substantive value? Then the schema has decided
+   * the value for this record (never-smokers have 0 pack-years), whatever could or could not be computed.
+   */
+  decided(restricted: Restricted): boolean {
+    let count = 0;
+    for (const cell of this.model.cells) {
+      if (cell.kind !== 'value') continue;
+      const rest = restricted.cells[cell.index];
+      if (!rest) continue;
+      const plan = this.cells[cell.index]!;
+      if (plan.type === 'const') count += 1;
+      else if (plan.type === 'number') count += rest.num!.size;
+      else if (plan.type === 'string') count += rest.str!.isFinite ? rest.str!.finite.size : Infinity;
+      else return false;
+      if (count > 1) return false;
+    }
+    return count === 1;
+  }
+
+  /** The special codes that say why a value could not be computed: see `fallbackTable`. Empty when none is allowed. */
+  codeTable(restricted: Restricted, first: 'structural' | 'missing'): DrawTable {
+    const table = this.tierTable(restricted, first);
+    return table.entries.length > 0 ? table : this.tierTable(restricted, first === 'missing' ? 'structural' : 'missing');
   }
 
   private entry(choice: Choice, weight: number, restricted: Restricted, dist: Distribution | undefined, marginal: Marginal): DrawEntry | undefined {
@@ -535,6 +602,18 @@ export class ValuePlan {
       default:
         return { kind: 'object', cell: choice.cell, weight, plan: plan.plan, structured: rest.structured };
     }
+  }
+
+  /** Probability a distribution gives to the one number of an option (a labelled number, or a number singled out of a range). */
+  private pointMass(choice: Choice, dist: Distribution): number {
+    const plan = this.cells[choice.cell]!;
+    const fixed = choice.value !== undefined ? choice.value : plan.type === 'const' ? plan.cell.value : undefined;
+    const x = typeof fixed === 'number' ? fixed : plan.type === 'number' && plan.backing && typeof fixed === 'string' ? plan.backing.decode(fixed) : Number.NaN;
+    if (Number.isNaN(x)) return 0;
+    // A labelled number is written like the numbers of the ranges beside it (the first of them, as for a plain distribution).
+    let format = plan.type === 'number' ? plan.format : undefined;
+    for (const cell of this.cells) if (format === undefined && cell.type === 'number' && cell.cell.kind === 'value') format = cell.format;
+    return format ? new NumberSampler(NumSet.of(x), dist, format).mass : 0;
   }
 
   /** Probability a distribution gives to an option before any restriction. */
@@ -718,9 +797,18 @@ interface ListRestriction {
   unique: boolean;
 }
 
-/** How list lengths are chosen by default: every allowed length equally likely, over at most this many. */
-const DEFAULT_LENGTH_SPREAD = 5;
-const FULL_RANGE_LIMIT = 12;
+/** How list lengths are chosen by default: every allowed length from the minimum up to this many more, equally likely. */
+export const DEFAULT_LENGTH_SPREAD = 5;
+
+/** Values that rise from one entry of a list to the next. */
+export interface Rising {
+  /** The field of the entries that rises. Absent: the values of the list themselves. */
+  field?: string;
+  /** The plan of those values. */
+  plan: ValuePlan;
+}
+
+const NO_RISING: readonly Rising[] = [];
 
 export class ArrayPlan {
   readonly key: number;
@@ -734,12 +822,17 @@ export class ArrayPlan {
   /** Set by the spec, for choose-many lists: probability of including each option, by value key. */
   include: Map<string, number> | undefined;
   /**
-   * Values that rise along the list (visit dates, ages at successive events): the elements
-   * themselves, or one field of the entries. Sentinel codes keep their place.
+   * The values that rise along the list (visit dates, ages at successive events): the values
+   * of the list themselves, or fields of its entries — more than one may. Special codes keep
+   * their place.
    */
-  ascending: { field?: string; plan: ValuePlan } | undefined;
-  /** The specification decided about `ascending`; the schema's default no longer applies. */
-  ascendingDecided = false;
+  readonly rising: Rising[] = [];
+  /** The values the specification decided about: the schema's default (a time key rises) leaves them alone. */
+  private readonly decided = new Set<ValuePlan>();
+  /** Does anything in the entries follow a rising field? Worked out when first asked. */
+  private followed: boolean | undefined;
+  /** Scratch: the rising values of a list as numbers, by position. */
+  private keys = new Float64Array(8);
 
   constructor(
     readonly engine: Engine,
@@ -754,6 +847,40 @@ export class ArrayPlan {
   get hasMissing(): boolean {
     for (const plan of [...this.prefix, ...(this.element ? [this.element] : [])]) if (plan.nestedMissing) return true;
     return false;
+  }
+
+  /**
+   * Make the values of the list (no `field`), or one field of its entries, rise from one entry
+   * to the next — or stop them. `byDefault`: on the schema's suggestion, which gives way to
+   * whatever the specification said about the same values.
+   */
+  rise(plan: ValuePlan, field: string | undefined, on: boolean, byDefault = false): void {
+    if (byDefault && this.decided.has(plan)) return;
+    if (!byDefault) this.decided.add(plan);
+    const at = this.rising.findIndex((item) => item.plan === plan);
+    if (on && at < 0) this.rising.push(field === undefined ? { plan } : { field, plan });
+    else if (!on && at >= 0) this.rising.splice(at, 1);
+    this.followed = undefined;
+  }
+
+  /**
+   * Does anything in the entries follow a rising field: a formula, a model or a condition that
+   * reads it, or a rule of the entry? Then the entries are drawn again once the values are in
+   * order (see {@link raise}); otherwise handing the sorted values out again is all it takes.
+   */
+  private followsRising(): boolean {
+    if (this.followed === undefined) {
+      const record = this.entryRecord;
+      const fields: number[] = [];
+      if (record) {
+        for (const { field } of this.rising) {
+          const variable = field === undefined ? undefined : record.model.byName.get(field);
+          if (variable !== undefined) fields.push(variable);
+        }
+      }
+      this.followed = record !== undefined && fields.length > 0 && record.reads(fields);
+    }
+    return this.followed;
   }
 
   /** The record plan of the entries, when the elements are groups. */
@@ -789,9 +916,12 @@ export class ArrayPlan {
     };
     for (const c of model.contains) addContains(c.schema, c.min, c.max);
     if (structured) {
+      // What the list must not satisfy: the negated tests of a rule, and a requirement written as `not`.
+      const negative = [...structured.negative];
       for (const schema of structured.positive) {
         for (const part of this.engine.conjuncts(schema)) {
           const node = part.node as Record<string, unknown>;
+          if (isObject(node.not)) negative.push({ node: node.not as Located['node'], base: part.base });
           if (typeof node.minItems === 'number') restriction.min = Math.max(restriction.min, node.minItems);
           if (typeof node.maxItems === 'number') restriction.max = Math.min(restriction.max, node.maxItems);
           if (node.uniqueItems === true) restriction.unique = true;
@@ -808,7 +938,7 @@ export class ArrayPlan {
           }
         }
       }
-      for (const schema of structured.negative) {
+      for (const schema of negative) {
         // The common negations: "not empty", "not longer than", "contains none of".
         const node = schema.node as Record<string, unknown>;
         if (!isObject(node)) continue;
@@ -841,9 +971,7 @@ export class ArrayPlan {
     if (truth && truth.length >= restriction.min && truth.length <= restriction.max) {
       count = truth.length;
     } else {
-      const top = Number.isFinite(restriction.max) && restriction.max - restriction.min <= FULL_RANGE_LIMIT
-        ? restriction.max
-        : Math.min(restriction.max, restriction.min + DEFAULT_LENGTH_SPREAD);
+      const top = Math.min(restriction.max, restriction.min + DEFAULT_LENGTH_SPREAD);
       rng.derive(base, this.key, 0);
       let wanted = this.count ? this.count(frame, gen, restriction.min, restriction.max) : Number.NaN;
       if (Number.isNaN(wanted)) wanted = restriction.min + rng.int(top - restriction.min + 1);
@@ -856,12 +984,20 @@ export class ArrayPlan {
     const include = !truth ? this.inclusion(restriction, gen, base) : undefined;
     if (include) return include;
     const entryBase: State4 = [0, 0, 0, 0];
+    // Values that rise along the list are put in order once every entry is drawn (see `raise`).
+    const rising = truth || count < 2 ? NO_RISING : this.rising;
+    // Where other values of the entries follow them, the entries are drawn a second time: a pilot
+    // run is told of the values of that second time only.
+    const twice = rising.length > 0 && this.followsRising();
+    const observing = gen.observing;
+    let attempts: number[] | undefined;
     for (let position = 0; position < count; position++) {
       const plan = position < this.prefix.length ? this.prefix[position]! : this.element;
       if (!plan) {
         out.push(null);
         continue;
       }
+      if (twice) gen.observing = observing && position < this.prefix.length;
       // Leading positions carry the `contains` requirements; the rest must not add matches beyond the maximum.
       let narrowings = restriction.element;
       for (const c of restriction.contains) {
@@ -879,14 +1015,20 @@ export class ArrayPlan {
           if (seen.has(key)) value = FAILED;
           else seen.add(key);
         }
+        // The second time starts from the stream that produced the entry.
+        if (twice && attempt > 0 && value !== FAILED) (attempts ??= new Array<number>(count).fill(0))[position] = attempt;
       }
       if (value === FAILED) {
         if (out.length >= restriction.min) break;
+        gen.observing = observing;
         return FAILED;
       }
       out.push(value);
     }
-    if (this.ascending && !truth && out.length > 1) this.sortAscending(out);
+    if (rising.length > 0) {
+      gen.observing = observing;
+      if (!this.raise(out, rising, twice, restriction, gen, frame, base, attempts)) return FAILED;
+    }
     for (const c of restriction.contains) {
       if (Number.isFinite(c.max)) {
         let matches = 0;
@@ -898,25 +1040,147 @@ export class ArrayPlan {
     return out;
   }
 
-  /** Hand the substantive values of the ascending field out again in rising order. */
-  private sortAscending(out: Json[]): void {
-    const { field, plan } = this.ascending!;
-    const slots: number[] = [];
-    const values: Array<{ key: number; value: Json }> = [];
-    for (let i = 0; i < out.length; i++) {
-      const item = out[i]!;
-      const value = field === undefined ? item : isObject(item) ? item[field] : undefined;
-      const key = plan.numeric(value);
-      if (Number.isNaN(key)) continue;
-      slots.push(i);
-      values.push({ key, value: value as Json });
+  /**
+   * Put the values that rise along the list in order: the substantive values of each are sorted
+   * and handed out again, special codes keeping their place. Where other values of the entries
+   * follow a rising field (`twice`), the entries are then drawn a second time (see
+   * {@link redraw}), so that everything in an entry agrees with the value the entry holds.
+   * False when the list cannot be put in order; it is then drawn afresh.
+   */
+  private raise(
+    out: Json[],
+    rising: readonly Rising[],
+    twice: boolean,
+    restriction: ListRestriction,
+    gen: Gen,
+    frame: Frame,
+    base: State4,
+    attempts: number[] | undefined,
+  ): boolean {
+    const first = this.prefix.length;
+    const n = out.length;
+    // A pilot run has not been told of these entries yet: they are drawn the second time whatever their order.
+    const observed = twice && gen.observing;
+    if (this.keys.length < n) this.keys = new Float64Array(2 * n);
+    const keys = this.keys;
+    let moved = false;
+    for (const { field, plan } of rising) {
+      const from = field === undefined ? 0 : first;
+      // The values as numbers (not a number: a special code, which is passed over), and whether they rise already.
+      let last = Number.NEGATIVE_INFINITY;
+      let ordered = true;
+      for (let i = from; i < n; i++) {
+        const item = out[i]!;
+        const key = plan.numeric(field === undefined ? item : isObject(item) ? item[field] : undefined);
+        keys[i] = key;
+        if (key < last) ordered = false;
+        else if (key > last) last = key;
+      }
+      if (ordered) continue;
+      moved = true;
+      if (twice && field !== undefined) continue;
+      // Nothing follows these values: handing them out again in order is all it takes.
+      const slots: number[] = [];
+      for (let i = from; i < n; i++) if (!Number.isNaN(keys[i]!)) slots.push(i);
+      const sorted = slots
+        .slice()
+        .sort((a, b) => keys[a]! - keys[b]!)
+        .map((i) => (field === undefined ? out[i]! : (out[i] as JsonObject)[field]!));
+      for (let k = 0; k < slots.length; k++) {
+        if (field === undefined) out[slots[k]!] = sorted[k]!;
+        else (out[slots[k]!] as JsonObject)[field] = sorted[k]!;
+      }
     }
-    if (values.length < 2) return;
-    values.sort((a, b) => a.key - b.key);
-    for (let k = 0; k < slots.length; k++) {
-      if (field === undefined) out[slots[k]!] = values[k]!.value;
-      else (out[slots[k]!] as JsonObject)[field] = values[k]!.value;
+    if (!moved && !observed) return true;
+    if (twice && !this.redraw(out, rising, observed, restriction, gen, frame, base, attempts)) return false;
+    // The entries must still differ from each other where the list says so, and the list still hold what it has to contain.
+    if (restriction.unique) {
+      const keys = new Set<string>();
+      for (const item of out) {
+        const key = valueKey(item);
+        if (keys.has(key)) return false;
+        keys.add(key);
+      }
     }
+    for (const c of restriction.contains) {
+      if (c.min <= 0) continue;
+      let matches = 0;
+      for (const item of out) if (c.check(item)) matches++;
+      if (matches < c.min) return false;
+    }
+    return true;
+  }
+
+  /**
+   * The second time: every entry whose rising values move (every entry, with `all`) is drawn
+   * again from the random stream that produced it, its rising fields held at their sorted
+   * values. Whatever does not read them comes out as it did; whatever does (a formula, a model,
+   * a rule of the entry) follows the value the entry now holds. Entries keep their positions.
+   * False when an entry cannot be drawn that way, or the list is not in order afterwards (a
+   * rule of the entry refused a value).
+   */
+  private redraw(
+    out: Json[],
+    rising: readonly Rising[],
+    all: boolean,
+    restriction: ListRestriction,
+    gen: Gen,
+    frame: Frame,
+    base: State4,
+    attempts: number[] | undefined,
+  ): boolean {
+    const record = this.entryRecord!;
+    const element = this.element!;
+    const first = this.prefix.length;
+    const names: string[] = [];
+    const variables: number[] = [];
+    const sorted: Array<Array<Json | undefined>> = [];
+    for (const { field, plan } of rising) {
+      const variable = field === undefined ? undefined : record.model.byName.get(field);
+      if (field === undefined || variable === undefined) continue;
+      names.push(field);
+      variables.push(variable);
+      sorted.push(sortedValues(out, first, field, plan));
+    }
+    const held = new Array<Json | undefined>(record.plans.length).fill(undefined);
+    // As in the first pass: an entry that is the only alternative of the element knows its position.
+    const numbered = element.cells.length === 1;
+    const cell = element.cells.findIndex((item) => item.type === 'object' && item.plan === record);
+    const entryBase: State4 = [0, 0, 0, 0];
+    const replaying = gen.replaying;
+    gen.replaying = true;
+    let done = true;
+    for (let position = first; position < out.length && done; position++) {
+      const item = out[position]!;
+      if (!isObject(item)) continue;
+      let same = !all;
+      for (let r = 0; r < variables.length; r++) {
+        const value = sorted[r]![position];
+        held[variables[r]!] = value;
+        if (value !== undefined && value !== item[names[r]!]) same = false;
+      }
+      if (same) continue; // nothing moves in this entry: it would come out as it is
+      let narrowings = restriction.element;
+      for (const c of restriction.contains) {
+        if (position < c.min) narrowings = [...narrowings, c.require];
+        else if (c.max <= c.min) narrowings = [...narrowings, c.forbid];
+      }
+      deriveEntryBase(base, this.key, position + 1, attempts ? attempts[position]! : 0, entryBase);
+      const index = numbered ? position + 1 : 0;
+      let value = record.runHeld(gen, frame, index, entryBase, element.restrict(narrowings).cells[cell]?.structured, held);
+      if (narrowings !== restriction.element && !took(value, names, variables, held)) {
+        // What the list has to contain was asked of this position the first time, and it does not go with the value
+        // the entry is to hold now: another entry may provide it. The list as a whole is held to it afterwards.
+        const free = record.runHeld(gen, frame, index, entryBase, element.restrict(restriction.element).cells[cell]?.structured, held);
+        if (took(free, names, variables, held)) value = free;
+      }
+      if (value === FAILED) done = false;
+      else out[position] = value;
+    }
+    gen.replaying = replaying;
+    if (!done) return false;
+    for (const { field, plan } of rising) if (field !== undefined && !inOrder(out, first, field, plan)) return false;
+    return true;
   }
 
   /** Choose-many lists with per-option inclusion probabilities from the spec. */
@@ -941,6 +1205,49 @@ export class ArrayPlan {
     while (chosen.length > restriction.max) chosen.splice(rng.int(chosen.length), 1);
     return chosen.length >= restriction.min ? chosen : undefined;
   }
+}
+
+/** Do the substantive values (of `field` in the entries, or the values themselves) rise from position `from` on? */
+function inOrder(out: readonly Json[], from: number, field: string | undefined, plan: ValuePlan): boolean {
+  let last = Number.NEGATIVE_INFINITY;
+  for (let i = from; i < out.length; i++) {
+    const item = out[i]!;
+    const key = plan.numeric(field === undefined ? item : isObject(item) ? item[field] : undefined);
+    if (key < last) return false;
+    if (key > last) last = key; // a special code is not a number: it is passed over
+  }
+  return true;
+}
+
+/**
+ * What each position is to hold for the substantive values to rise: the same values, sorted.
+ * Undefined where the position holds none (a special code, or nothing): it stays as it is.
+ */
+function sortedValues(out: readonly Json[], from: number, field: string | undefined, plan: ValuePlan): Array<Json | undefined> {
+  const slots: number[] = [];
+  const values: Array<{ key: number; value: Json }> = [];
+  for (let i = from; i < out.length; i++) {
+    const item = out[i]!;
+    const value = field === undefined ? item : isObject(item) ? item[field] : undefined;
+    const key = plan.numeric(value);
+    if (Number.isNaN(key)) continue;
+    slots.push(i);
+    values.push({ key, value: value as Json });
+  }
+  values.sort((a, b) => a.key - b.key);
+  const sorted = new Array<Json | undefined>(out.length).fill(undefined);
+  for (let k = 0; k < slots.length; k++) sorted[slots[k]!] = values[k]!.value;
+  return sorted;
+}
+
+/** Did the entry come out holding every value it was to hold? */
+function took(entry: Drawn, names: readonly string[], variables: readonly number[], held: ReadonlyArray<Json | undefined>): boolean {
+  if (entry === FAILED || !isObject(entry)) return false;
+  for (let r = 0; r < names.length; r++) {
+    const value = held[variables[r]!];
+    if (value !== undefined && entry[names[r]!] !== value) return false;
+  }
+  return true;
 }
 
 function deriveEntryBase(base: State4, key: number, position: number, attempt: number, out: State4): void {
@@ -985,7 +1292,7 @@ function drawElement(
   if (selection.kind === 'computed') {
     const value = selection.value === undefined ? undefined : plan.coerce(selection.value);
     if (value !== undefined && restricted.check(value) && plan.model.check(value)) return value;
-    table = plan.fallbackTable(restricted, true, value === undefined);
+    table = plan.fallbackTable(restricted, true, value !== undefined ? 'value' : selection.missing ? 'missing' : 'structural');
   } else {
     table = plan.tableFor(selection, restricted);
   }

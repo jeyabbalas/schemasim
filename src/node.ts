@@ -14,7 +14,9 @@
  */
 export * from './index.js';
 export { createFileSink } from './io/node.js';
+export type { FileSink } from './io/node.js';
 export { loadSchemas, looksLikeSchema } from './node/load.js';
 export { loadSpec, partPaths, simulateToFile, simulateToParts } from './node/files.js';
 export type { FileOptions, FileResult, PartsOptions } from './node/files.js';
 export { main as runCli } from './node/cli.js';
+export type { CliStreams } from './node/cli.js';

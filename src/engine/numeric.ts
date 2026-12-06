@@ -71,8 +71,46 @@ interface Part {
   upper: number;
   mass: number;
   truncated: Truncated;
-  /** Values come out of `truncated` as integers and need no rounding. */
+  /** Values come out of `truncated` as integers (or on the step grid) and need no rounding. */
   integral: boolean;
+}
+
+/** Is x a multiple of the step (within floating-point error)? */
+function onGrid(x: number, step: number): boolean {
+  const steps = x / step;
+  return Math.abs(steps - Math.round(steps)) <= 1e-9 * Math.max(1, Math.abs(steps));
+}
+
+/**
+ * A uniform distribution on a stepped variable: the multiples `k0 * step` to `k1 * step` are
+ * equally likely, the two ends included. `share` is the probability the unrestricted
+ * distribution gives to them. No search is involved, so the count may exceed 2^53.
+ */
+function evenSteps(k0: number, k1: number, step: number, share: number): Truncated {
+  const count = k1 - k0 + 1;
+  const places = Number.isInteger(step) ? 0 : decimalsOf(step);
+  return {
+    mass: share,
+    quantile: (u) => {
+      const k = k0 + Math.min(Math.floor(u * count), count - 1);
+      return places > 0 ? roundTo(k * step, places) : k * step;
+    },
+    cdf: (x) => Math.min(1, Math.max(0, (Math.floor(x / step + 1e-9) - k0 + 1) / count)),
+  };
+}
+
+/**
+ * The first and last multiple of `step` in [lo, hi] (as multipliers), and how many multiples the
+ * interval [min, max] of the distribution holds; undefined when [lo, hi] holds none.
+ */
+function stepRange(lo: number, hi: number, loOpen: boolean, hiOpen: boolean, step: number, min: number, max: number): [number, number, number] | undefined {
+  const first = Math.ceil(min / step - 1e-9);
+  const last = Math.floor(max / step + 1e-9);
+  let k0 = Math.max(first, Math.ceil(lo / step - 1e-9));
+  let k1 = Math.min(last, Math.floor(hi / step + 1e-9));
+  if (loOpen && onGrid(lo, step) && k0 === Math.round(lo / step)) k0++;
+  if (hiOpen && onGrid(hi, step) && k1 === Math.round(hi / step)) k1--;
+  return k0 <= k1 ? [k0, k1, last - first + 1] : undefined;
 }
 
 /** Inclusive integer bounds of the integers inside a piece. */
@@ -98,21 +136,36 @@ export class NumberSampler {
   ) {
     let total = 0;
     const step = format.step;
+    // A uniform distribution on a stepped variable (whole numbers, or multiples of a step) is
+    // uniform over the steps, the two ends included. Other families are rounded to the steps.
+    const even = dist.name === 'uniform' || dist.name === 'discreteUniform';
     for (const piece of set.pieces()) {
       let truncated: Truncated | undefined;
       let integral = false;
       if (piece.kind === 'int' || (dist.discrete && piece.kind === 'real')) {
         let [lo, hi] = integerBounds(piece);
-        if (step !== undefined && Number.isInteger(step) && step > 1) {
+        const whole = step !== undefined && Number.isInteger(step) && step > 1 ? step : 1;
+        if (whole > 1) {
           // Only multiples of the step: sample the multiplier instead.
-          lo = Math.ceil(lo / step) * step;
-          hi = Math.floor(hi / step) * step;
+          lo = Math.ceil(lo / whole) * whole;
+          hi = Math.floor(hi / whole) * whole;
         }
         if (lo > hi) continue;
-        truncated = dist.discrete ? truncate(dist, lo, hi) : truncateRounded(dist, lo, hi);
+        if (even) {
+          const range = stepRange(lo, hi, false, false, whole, dist.min, dist.max);
+          if (!range) continue;
+          truncated = evenSteps(range[0], range[1], whole, (range[1] - range[0] + 1) / range[2]);
+        } else {
+          truncated = dist.discrete ? truncate(dist, lo, hi) : truncateRounded(dist, lo, hi);
+        }
         integral = true;
       } else if (piece.kind === 'point' || dist.discrete) {
         continue; // a single non-integer value carries no mass under a continuous or integer distribution
+      } else if (even && step !== undefined && piece.kind === 'real') {
+        const range = stepRange(piece.lo, piece.hi, piece.loOpen, piece.hiOpen, step, dist.min, dist.max);
+        if (!range) continue;
+        truncated = evenSteps(range[0], range[1], step, (range[1] - range[0] + 1) / range[2]);
+        integral = true;
       } else {
         truncated = truncate(dist, piece.lo, piece.hi);
       }
@@ -169,11 +222,18 @@ export class NumberSampler {
 export class FiniteNumberSampler {
   readonly members: number[];
 
-  constructor(set: NumSet) {
+  /** With a `step` (`multipleOf`), only the members that are multiples of it are listed. */
+  constructor(set: NumSet, step?: number) {
     const members: number[] = [];
     for (const piece of set.pieces()) {
-      if (piece.kind === 'point') members.push(piece.lo);
-      else if (piece.kind === 'int') for (let x = piece.lo; x <= piece.hi; x++) members.push(x);
+      if (piece.kind === 'point') {
+        if (step === undefined || onGrid(piece.lo, step)) members.push(piece.lo);
+      } else if (piece.kind === 'int') {
+        const stride = step !== undefined && Number.isInteger(step) && step > 1 ? step : 1;
+        for (let x = Math.ceil(piece.lo / stride) * stride; x <= piece.hi; x += stride) {
+          if (step === undefined || stride > 1 || onGrid(x, step)) members.push(x);
+        }
+      }
     }
     this.members = members;
   }
@@ -222,7 +282,7 @@ export type AnyNumberSampler = NumberSampler | FiniteNumberSampler;
  * holds only integers).
  */
 export function uniformSampler(set: NumSet, format: NumberFormat, hint: RangeHint = {}): AnyNumberSampler {
-  if (set.size <= ENUMERATION_LIMIT) return new FiniteNumberSampler(set);
+  if (set.size <= ENUMERATION_LIMIT) return new FiniteNumberSampler(set, format.step);
   const [lo, hi] = boundedHull(set, hint);
   const integers = set.integersOnly;
   const build = (a: number, b: number): NumberSampler =>

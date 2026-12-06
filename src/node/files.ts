@@ -6,8 +6,9 @@ import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { SchemaSimError } from '../errors.js';
-import { fileExtension, formatFromPath } from '../io/format.js';
-import { createFileSink } from '../io/node.js';
+import { FORMATS, fileExtension, formatFromPath, isFormat } from '../io/format.js';
+import { createFileSink, type FileSink } from '../io/node.js';
+import { XLSX_MAX_RECORDS } from '../io/xlsx.js';
 import type { Format, WriterOptions } from '../io/types.js';
 import type { SchemaDocument } from '../schema/resolve.js';
 import { Simulator, type SimulatorOptions } from '../simulate.js';
@@ -57,12 +58,15 @@ export interface FileResult {
   bytes: number;
   milliseconds: number;
   /** Records that needed more than one attempt. */
-  retries: number;
+  retried: number;
   /** Remarks about the specification (warnings; errors would have thrown). */
   issues: Issue[];
 }
 
 function formatOf(output: string, format: Format | undefined): Format {
+  if (format !== undefined && !isFormat(format)) {
+    throw new SchemaSimError('usage', `Unknown format ${JSON.stringify(format)}. Formats: ${FORMATS.join(', ')}.`);
+  }
   const chosen = format ?? formatFromPath(output);
   if (!chosen) {
     throw new SchemaSimError('usage', `Cannot tell the format of ${output} from its name. Use one of .json, .ndjson, .csv, .tsv, .xlsx, .parquet, or name the format.`);
@@ -70,21 +74,36 @@ function formatOf(output: string, format: Format | undefined): Format {
   return chosen;
 }
 
-async function writeWith(simulator: Simulator, options: Pick<FileOptions, 'output' | 'records' | 'start' | 'onProgress' | 'writer'>, format: Format): Promise<FileResult> {
+async function writeWith(
+  simulator: Simulator,
+  options: Pick<FileOptions, 'output' | 'records' | 'start' | 'onProgress' | 'writer'> & { total?: number },
+  format: Format,
+): Promise<FileResult> {
   const count = options.records ?? simulator.defaultRecords;
   const start = options.start ?? 0;
-  simulator.checkCount(count, start);
+  simulator.checkCount(count, start, options.total);
   const started = performance.now();
-  const before = simulator.diagnostics.retries;
+  const before = simulator.diagnostics.retried;
   const writeOptions: Parameters<Simulator['write']>[2] = { ...options.writer, records: count, start };
+  if (options.total !== undefined) writeOptions.total = options.total;
   if (options.onProgress) writeOptions.onProgress = options.onProgress;
+  if (format === 'xlsx' && count > XLSX_MAX_RECORDS) {
+    // Said before a million records are simulated for nothing, and before the file is touched.
+    throw new SchemaSimError('usage', `Excel sheets hold at most ${XLSX_MAX_RECORDS.toLocaleString('en-US')} records and ${count.toLocaleString('en-US')} were asked for; use Parquet or CSV for larger datasets.`);
+  }
   let written: number;
+  let sink: FileSink | undefined;
   try {
-    written = await simulator.write(format, createFileSink(options.output), writeOptions);
+    sink = createFileSink(options.output);
+    written = await simulator.write(format, sink, writeOptions);
   } catch (error) {
+    // A file that stops halfway would pass for the dataset: it is removed.
+    await sink?.discard();
     if (error instanceof SchemaSimError) throw error;
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== undefined && /^E[A-Z]+$/.test(code)) throw new SchemaSimError('io', `Cannot write ${options.output}: ${(error as Error).message}`);
+    // What a writer refuses (more rows than an Excel sheet holds, an option out of range) is a wrong call.
+    if (error instanceof RangeError) throw new SchemaSimError('usage', error.message, undefined, { cause: error });
     throw error;
   }
   const info = await stat(options.output);
@@ -95,7 +114,7 @@ async function writeWith(simulator: Simulator, options: Pick<FileOptions, 'outpu
     start,
     bytes: info.size,
     milliseconds: performance.now() - started,
-    retries: simulator.diagnostics.retries - before,
+    retried: simulator.diagnostics.retried - before,
     issues: simulator.issues,
   };
 }
@@ -129,6 +148,8 @@ export interface PartJob {
   format: Format;
   records: number;
   start: number;
+  /** The size of the dataset the part belongs to: the schema's limits on the number of rows are for the whole. */
+  total?: number;
   writer?: WriterOptions;
 }
 
@@ -145,6 +166,7 @@ export function partPaths(output: string, parts: number, format?: Format): strin
 export async function runPart(job: PartJob, onProgress?: (written: number) => void): Promise<FileResult> {
   const simulator = new Simulator(job.options);
   const pass: Parameters<typeof writeWith>[1] = { output: job.output, records: job.records, start: job.start };
+  if (job.total !== undefined) pass.total = job.total;
   if (job.writer) pass.writer = job.writer;
   if (onProgress) pass.onProgress = (written) => onProgress(written);
   return writeWith(simulator, pass, job.format);
@@ -183,7 +205,7 @@ export async function simulateToParts(options: PartsOptions): Promise<FileResult
   let next = start;
   for (let i = 0; i < parts; i++) {
     const count = size + (i < extra ? 1 : 0);
-    const job: PartJob = { options: rest, output: paths[i]!, format: chosen, records: count, start: next };
+    const job: PartJob = { options: rest, output: paths[i]!, format: chosen, records: count, start: next, total: start + total };
     if (writer) job.writer = writer;
     jobs.push(job);
     next += count;

@@ -33,6 +33,11 @@ export interface Ref {
   latent: boolean;
   /** The variable's plan (absent for latent variables). */
   plan?: ValuePlan;
+  /**
+   * For a field inside a group (`residence.setting`): `index` is the group, these are the names
+   * to follow inside its value, and `plan` is the field's.
+   */
+  fields?: string[];
 }
 
 export class Registry {
@@ -97,15 +102,21 @@ export class Registry {
    * Resolve a name as seen from a variable of `scope`: nearest record first. Each leading
    * `../` starts the search one record further out (a field of a list entry that shares its
    * name with a variable of the participant hides it otherwise). `self` is the variable doing
-   * the asking: its own name means the variable of that name further out, since nothing can
-   * depend on itself.
+   * the asking (for a latent variable, the number of variables plus its index): its own name
+   * means the variable of that name further out, since nothing can depend on itself.
+   *
+   * A field inside a group is reached by its path, from the record that holds the group or
+   * from the top level (`residence.setting`).
    */
   resolve(name: string, scope: RecordPlan, self = -1): Ref | undefined {
     let record: RecordPlan | undefined = scope;
     let depth = 0;
     const asked = name;
+    /** The variable of `record` that holds the record searched before it: the group or list the asker lives in. */
+    let inner = -1;
     while (name.startsWith('../') && record) {
       name = name.slice(3);
+      inner = this.containers.get(record)?.variable ?? -1;
       record = this.containers.get(record)?.record;
       depth++;
     }
@@ -113,12 +124,43 @@ export class Registry {
       const local = record.model.byName.get(name);
       if (local !== undefined && !(record === scope && local === self)) return { name: asked, depth, index: local, latent: false, plan: record.plans[local]! };
       const latent = this.latents.get(record)?.get(name);
-      if (latent !== undefined) return { name: asked, depth, index: latent, latent: true };
+      if (latent !== undefined && !(record === scope && record.model.variables.length + latent === self)) return { name: asked, depth, index: latent, latent: true };
       const target = this.targets.get(name);
       if (target && target.isVariable && target.scope === record && !(record === scope && target.owner === self)) {
         return { name: asked, depth, index: target.owner, latent: false, plan: target.plan };
       }
+      // A field of a group of this record. (Not of the group the asker is in: its value is not there yet,
+      // and its fields were found above, as variables of the asker's own record.)
+      const field = name.includes('.') ? this.fieldOf(record, name) : undefined;
+      if (field && field.index !== inner && !(record === scope && field.index === self)) {
+        return { name: asked, depth, index: field.index, latent: false, plan: field.plan, fields: field.fields };
+      }
+      inner = this.containers.get(record)?.variable ?? -1;
       record = this.containers.get(record)?.record;
+    }
+    return undefined;
+  }
+
+  /**
+   * A field inside a group of `record`, by its path from that record or from the top level:
+   * the group, the names to follow inside its value, and the field's plan. Lists are not
+   * entered: a list has many entries, so its fields have no one value to read.
+   */
+  private fieldOf(record: RecordPlan, name: string): { index: number; plan: ValuePlan; fields: string[] } | undefined {
+    const prefix = record.model.path === '' ? '' : `${record.model.path}.`;
+    if (prefix !== '' && name.startsWith(prefix)) name = name.slice(prefix.length);
+    for (let cut = name.indexOf('.'); cut > 0; cut = name.indexOf('.', cut + 1)) {
+      const index = record.model.byName.get(name.slice(0, cut));
+      if (index === undefined) continue;
+      const rest = name.slice(cut + 1);
+      for (const cell of record.plans[index]!.cells) {
+        if (cell.type !== 'object' || cell.plan instanceof LookupPlan) continue;
+        const group = cell.plan;
+        const direct = group.model.byName.get(rest);
+        if (direct !== undefined) return { index, plan: group.plans[direct]!, fields: [rest] };
+        const deeper = this.fieldOf(group, rest);
+        if (deeper) return { index, plan: deeper.plan, fields: [group.model.variables[deeper.index]!.name, ...deeper.fields] };
+      }
     }
     return undefined;
   }
@@ -167,6 +209,19 @@ export class Registry {
 /** Read a resolved name from the frame of the variable that mentions it. */
 export function reader(ref: Ref): (frame: Frame) => Json | undefined {
   const { depth, index, latent } = ref;
+  const fields = ref.fields;
+  if (fields) {
+    // A field of a group: the group's value, then the names inside it (nothing when the group holds a code or is absent).
+    const group = reader({ name: ref.name, depth, index, latent });
+    return (frame) => {
+      let value = group(frame);
+      for (const field of fields) {
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+        value = value[field];
+      }
+      return value;
+    };
+  }
   if (depth === 0) return latent ? (frame) => frame.latents[index] : (frame) => frame.vals[index];
   return (frame) => {
     let f: Frame | null = frame;

@@ -6,7 +6,7 @@
 import { variableTypeOf } from './check/report.js';
 import { numberText } from './check/text.js';
 import { boundedHull } from './engine/numeric.js';
-import { LookupPlan, type ValuePlan } from './engine/value.js';
+import { DEFAULT_LENGTH_SPREAD, LookupPlan, type ValuePlan } from './engine/value.js';
 import { Simulator, type SimulatorOptions } from './simulate.js';
 import type { SimulationSpec, VariableSpec } from './spec/types.js';
 
@@ -33,7 +33,11 @@ function round(x: number): number {
   return Number(x.toPrecision(6));
 }
 
-function entryFor(plan: ValuePlan, bare: boolean): VariableSpec | undefined {
+/**
+ * The entry for one variable. `ruled` says that a rule of the schema, gated by another
+ * variable, decides this one for some records.
+ */
+function entryFor(plan: ValuePlan, bare: boolean, ruled: boolean): VariableSpec | undefined {
   const model = plan.model;
   const source = plan.source;
   // Identifiers and entry numbers are decided by their role.
@@ -54,9 +58,19 @@ function entryFor(plan: ValuePlan, bare: boolean): VariableSpec | undefined {
   if (type === 'list' || type === 'lookup') {
     for (const cell of plan.cells) {
       if (cell.type !== 'array' || cell.cell.kind !== 'value') continue;
-      const { minItems, maxItems } = cell.plan.model;
-      // The default: every allowed length equally likely, over a short range.
-      const top = Number.isFinite(maxItems) && maxItems - minItems <= 12 ? maxItems : Math.min(maxItems, minItems + 5);
+      if (ruled) {
+        // Where a rule narrows the lengths (none for some records, at least one for others), the
+        // default is every length allowed for the record at hand, equally likely. No single
+        // "count" says that: one that is fixed for all records would be cut to fit each of them.
+        notes.push('number of entries: by default, from the fewest the rules of the schema allow for the record to five more (or the most they allow), each equally likely; give "count" to say otherwise');
+        continue;
+      }
+      // The lengths the list can have: the schema's limits, the number of different entries
+      // when they must differ, the numbers its entries can be given.
+      const { min: minItems, max: maxItems } = cell.plan.restriction(undefined);
+      // The default (ArrayPlan.generate in engine/value.ts): every allowed length from the
+      // minimum up to five more, equally likely.
+      const top = Math.min(maxItems, minItems + DEFAULT_LENGTH_SPREAD);
       if (top === minItems) return undefined;
       const shares = equalShares(top - minItems + 1);
       const probabilities: Record<string, number> = {};
@@ -64,7 +78,7 @@ function entryFor(plan: ValuePlan, bare: boolean): VariableSpec | undefined {
       entry.count = { probabilities };
       notes.push('number of entries');
     }
-    if (entry.count === undefined) return undefined;
+    if (entry.count === undefined && notes.length === 0) return undefined;
   } else if (typeof derivation === 'string' && derivation.trim() !== '') {
     // A derived variable is better computed than drawn; the derivation is quoted for whoever writes the formula.
     notes.push(`derived: ${derivation.trim()}`, 'replace this note with a "formula" over the variables it is derived from');
@@ -75,12 +89,14 @@ function entryFor(plan: ValuePlan, bare: boolean): VariableSpec | undefined {
     if (isDate) {
       const [lo, hi] = cell.set.hull;
       entry.dist = 'uniform';
-      if (Number.isFinite(lo) && Number.isFinite(hi)) {
-        entry.min = numberText(lo, true);
-        entry.max = numberText(hi, true);
-      } else if (cell.fallback) {
+      // A period the schema leaves wide open is not drawn from evenly by default but from a
+      // recent window (the engine does so for more than 4096 possible days): state that window.
+      if (cell.fallback && (cell.set.size > 4096 || !Number.isFinite(lo) || !Number.isFinite(hi))) {
         entry.min = numberText(cell.fallback.quantile(0), true);
         entry.max = numberText(cell.fallback.quantile(1), true);
+      } else if (Number.isFinite(lo) && Number.isFinite(hi)) {
+        entry.min = numberText(lo, true);
+        entry.max = numberText(hi, true);
       }
     } else {
       const [lo, hi] = boundedHull(cell.set, cell.hint);
@@ -123,6 +139,10 @@ function entryFor(plan: ValuePlan, bare: boolean): VariableSpec | undefined {
     if (codes.length > 0) {
       const missing = codes.filter((cell) => cell.cell.kind === 'missing');
       if (missing.length > 0) text.push(`missing codes (see "missing"): ${missing.map((cell) => (cell.type === 'const' ? `${String(cell.cell.value)}${cell.cell.label ? ` = ${cell.cell.label}` : ''}` : '')).join('; ')}`);
+      const structural = codes.filter((cell) => cell.cell.kind === 'structural');
+      if (structural.length > 0) {
+        text.push(`"not applicable" codes (given where a rule of the schema says so, not here): ${structural.map((cell) => (cell.type === 'const' ? `${String(cell.cell.value)}${cell.cell.label ? ` = ${cell.cell.label}` : ''}` : '')).join('; ')}`);
+      }
     }
     text.push(...notes);
     if (text.length > 0) entry.note = text.join('. ');
@@ -154,7 +174,9 @@ export function specTemplate(options: SimulatorOptions & TemplateOptions): Simul
     if (target.plan.cells.some((cell) => cell.cell.kind === 'missing') && target.plan.cells.some((cell) => cell.cell.kind === 'value')) canBeMissing++;
     // The contents of a lookup are named once, under `name.*`.
     if (target.plan.cells.some((cell) => cell.type === 'object' && cell.plan instanceof LookupPlan) && !target.plan.cells.some((cell) => cell.type === 'array')) continue;
-    const entry = entryFor(target.plan, bare === true);
+    const owner = target.owner;
+    const ruled = target.isVariable && target.scope.model.rules.some((rule) => rule.targets.includes(owner) && rule.gates.some((gate) => gate !== owner));
+    const entry = entryFor(target.plan, bare === true, ruled);
     if (entry) variables[target.path] = entry;
   }
 
@@ -162,7 +184,8 @@ export function specTemplate(options: SimulatorOptions & TemplateOptions): Simul
   if (!bare) {
     spec.description = `Starting specification for ${model.title ?? 'the schema'}. Every entry states what happens by default; replace the numbers with what is known and delete what you do not care about. Check the result with "schemasim check" before simulating.`;
   }
-  spec.records = Math.min(Math.max(records ?? 1000, model.minItems), model.maxItems);
+  // As many as asked, within what the table can have: its limits on rows and the values of its identifier.
+  spec.records = Math.min(Math.max(records ?? 1000, model.minItems), model.maxItems, simulator.engine.capacity);
   spec.seed = 1;
   if (root !== undefined) spec.root = root;
   if (kinds !== undefined) spec.kinds = kinds;

@@ -103,7 +103,11 @@ export function histogramOf(sorted: Float64Array, integers: boolean, target = 24
   const counts = new Array<number>(bins).fill(0);
   for (let i = 0; i < n; i++) counts[binOf(sorted[i]!)]!++;
   const clamped = n > 0 && (sorted[0]! < edges[0]! || sorted[n - 1]! > edges[bins]!);
-  return { edges, counts, clamped, binOf };
+  const histogram = { edges, counts, clamped } as Histogram;
+  // A helper, not data: left out of listings and copies, so that a report that holds the
+  // histogram stays plain data (structuredClone, postMessage).
+  Object.defineProperty(histogram, 'binOf', { value: binOf });
+  return histogram;
 }
 
 /** Average ranks (ties share the mean of their positions). */

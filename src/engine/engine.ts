@@ -73,7 +73,7 @@ export class Engine {
     readonly options: EngineOptions,
   ) {
     this.seed = seedWords(options.seed);
-    this.gen = { rng: new Xoshiro128(), recordIndex: 0, diagnostics: new Diagnostics(), observing: false };
+    this.gen = { rng: new Xoshiro128(), recordIndex: 0, diagnostics: new Diagnostics(), observing: false, replaying: false };
     this.root = this.recordPlan(model.record);
   }
 
@@ -214,6 +214,10 @@ export class Engine {
         return { size: indexer.size, at: encode ? (index) => encode(indexer.at(index)) : (index) => indexer.at(index) };
       }
     }
+    // A key written as a list of codes (`enum`, or `oneOf` of labelled constants): the codes, in the schema's order.
+    const codes: Json[] = [];
+    for (const cell of plan.cells) if (cell.type === 'const' && cell.cell.kind === 'value') codes.push(cell.cell.value);
+    if (codes.length > 1) return { size: codes.length, at: (index) => codes[index]! };
     return undefined;
   }
 
@@ -241,7 +245,7 @@ export class Engine {
       const plan = record.plans[time]!;
       if (plan.source?.sequence || plan.source?.capacity !== undefined) continue;
       if (!plan.cells.some((cell) => cell.type === 'number' && cell.cell.kind === 'value')) continue;
-      for (const array of this.arraysOf(record)) if (!array.ascendingDecided) array.ascending = { field: variables[time]!.name, plan };
+      for (const array of this.arraysOf(record)) array.rise(plan, variables[time]!.name, true, true);
     }
   }
 
@@ -278,10 +282,14 @@ export class Engine {
     this.gen.observing = on;
   }
 
-  /** How many distinct records the table can hold, as far as identifiers limit it. */
+  /**
+   * How many distinct records the table can hold, as far as identifiers limit it. A value that
+   * differs from record to record limits the table wherever it sits: in the record itself, in
+   * a group of it, or (the same for all of them) in the entries of one of its lists.
+   */
   get capacity(): number {
     let capacity = Infinity;
-    for (const plan of this.root.plans) {
+    for (const plan of this.valuePlans.values()) {
       const source = plan.source;
       if (source && !source.sequence && source.capacity !== undefined) capacity = Math.min(capacity, source.capacity);
     }
@@ -291,7 +299,7 @@ export class Engine {
   /** Paths of the variables that limit {@link capacity}. */
   capacityLimits(): Array<{ path: string; capacity: number }> {
     const limits: Array<{ path: string; capacity: number }> = [];
-    for (const plan of this.root.plans) {
+    for (const plan of this.valuePlans.values()) {
       const source = plan.source;
       if (source && !source.sequence && source.capacity !== undefined && Number.isFinite(source.capacity)) {
         limits.push({ path: plan.model.path, capacity: source.capacity });
@@ -313,6 +321,7 @@ export class Engine {
     const gen = this.gen;
     gen.recordIndex = index;
     gen.diagnostics = diagnostics;
+    gen.replaying = false;
     const maxAttempts = options.maxAttempts ?? 200;
     const validate = options.validate !== false;
     const words = this.words;
@@ -332,6 +341,7 @@ export class Engine {
         continue;
       }
       diagnostics.records++;
+      if (attempt > 0) diagnostics.retried++;
       return record;
     }
     throw new SchemaSimError('generation', this.failureMessage(index, maxAttempts, diagnostics), { diagnostics });

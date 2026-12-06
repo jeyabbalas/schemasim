@@ -2,6 +2,7 @@
 import {
   beta,
   binomial,
+  discreteUniform,
   exponential,
   fromQuantiles,
   gamma,
@@ -74,6 +75,9 @@ export const DISTRIBUTION_NAMES = [
   'quantiles',
 ] as const;
 
+/** Parameters that mean something only once a family is named with `dist`. */
+const ORPHAN_KEYS = ['shape', 'scale', 'rate', 'alpha', 'beta', 'size', 'prob', 'df'] as const;
+
 /** Does the specification say anything about a distribution? (`min`/`max` alone count: they bound the default.) */
 export function hasDistribution(spec: object): boolean {
   return DISTRIBUTION_KEYS.some((key) => (spec as Record<string, unknown>)[key] !== undefined);
@@ -94,6 +98,10 @@ export interface DistContext {
   /** The range the schema allows (may be infinite on either side). */
   lo: number;
   hi: number;
+  /** Dates: the period they are drawn from by default, which is where a side left open ends (not at the calendar's). */
+  window?: readonly [number, number];
+  /** A range the values are kept within whatever the family (the cell of a joint table): it cuts the distribution, and narrows the entry's own min and max. */
+  within?: { min?: Quantity; max?: Quantity };
 }
 
 export interface BuiltDistribution {
@@ -145,8 +153,10 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
   const mean = quantity('mean', spec.mean);
   const median = quantity('median', spec.median);
   const mode = quantity('mode', spec.mode);
-  const min = quantity('min', spec.min);
-  const max = quantity('max', spec.max);
+  let min = quantity('min', spec.min);
+  let max = quantity('max', spec.max);
+  let withinMin = quantity('min', ctx.within?.min);
+  let withinMax = quantity('max', ctx.within?.max);
   const sd = number('sd');
   let q1: number | undefined;
   let q3: number | undefined;
@@ -162,6 +172,10 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
   if (failed) return undefined;
   if (min !== undefined && max !== undefined && !(min < max)) {
     issues.error(path, 'bad-range', `min (${spec.min}) must be below max (${spec.max}).`);
+    return undefined;
+  }
+  if (withinMin !== undefined && withinMax !== undefined && !(withinMin <= withinMax)) {
+    issues.error(path, 'bad-range', `min (${ctx.within?.min}) must not lie above max (${ctx.within?.max}).`);
     return undefined;
   }
 
@@ -185,21 +199,49 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
       note = skewed ? ' (chosen because the upper quartile lies further from the median than the lower)' : '';
     } else if (spec.meanlog !== undefined || spec.sdlog !== undefined) family = 'lognormal';
     else if (mode !== undefined) family = 'pert';
-    else if (mean !== undefined && ctx.integers) family = 'poisson';
-    else if (mean !== undefined || median !== undefined || sd !== undefined || q1 !== undefined) {
+    // A count of something; not a date, whose day number is a whole number only in the way it is stored.
+    else if (mean !== undefined && ctx.integers && !ctx.date) family = 'poisson';
+    else if (mean !== undefined || median !== undefined || sd !== undefined || q1 !== undefined || ORPHAN_KEYS.some((key) => spec[key] !== undefined)) {
+      // Half a pair, or parameters of a family that nobody named ("shape" and "scale" without "dist").
+      const orphans = ORPHAN_KEYS.filter((key) => spec[key] !== undefined);
       issues.error(
         path,
         'incomplete-distribution',
         'Not enough to choose a distribution.',
-        'Give mean and sd, or median and iqr, or name a family with "dist".',
+        orphans.length > 0
+          ? `Name the family that "${orphans.join('", "')}" belong${orphans.length === 1 ? 's' : ''} to with "dist".`
+          : 'Give mean and sd, or median and iqr, or name a family with "dist".',
       );
       return undefined;
     } else {
-      // Only bounds: the default distribution, between them.
-      const built: BuiltDistribution = { label: `uniform between ${spec.min ?? 'the lowest'} and ${spec.max ?? 'the highest'} allowed value` };
-      if (min !== undefined) built.min = min;
-      if (max !== undefined) built.max = max;
-      return built;
+      // Only bounds. With no distribution of its own to cut, the range of a joint table's cell is the range itself.
+      let lowText = spec.min;
+      let highText = spec.max;
+      if (withinMin !== undefined && (min === undefined || withinMin > min)) {
+        min = withinMin;
+        lowText = ctx.within?.min;
+      }
+      if (withinMax !== undefined && (max === undefined || withinMax < max)) {
+        max = withinMax;
+        highText = ctx.within?.max;
+      }
+      withinMin = withinMax = undefined;
+      if (min !== undefined && max !== undefined && min > max) {
+        issues.error(path, 'bad-range', `The range ${ctx.within?.min ?? '…'} to ${ctx.within?.max ?? '…'} lies outside the variable's own min and max (${spec.min ?? '…'} to ${spec.max ?? '…'}).`);
+        return undefined;
+      }
+      if (ctx.date) {
+        // For a date: every day between them is equally likely.
+        family = 'uniform';
+      } else {
+        // The default distribution, between them.
+        const built: BuiltDistribution = {
+          label: lowText !== undefined && highText !== undefined ? `uniform between ${lowText} and ${highText}` : `uniform between ${lowText ?? 'the lowest'} and ${highText ?? 'the highest'} allowed value`,
+        };
+        if (min !== undefined) built.min = min;
+        if (max !== undefined) built.max = max;
+        return built;
+      }
     }
   }
 
@@ -207,11 +249,27 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
     issues.error(path, 'incomplete-distribution', `A ${family} distribution needs ${what}.`);
     return undefined;
   };
-  const lower = min ?? (Number.isFinite(ctx.lo) ? ctx.lo : undefined);
-  const upper = max ?? (Number.isFinite(ctx.hi) ? ctx.hi : undefined);
+  // A side the entry leaves open, where the family needs the range: what the schema allows. For a date that is
+  // the calendar, so the period dates are drawn from by default takes its place — or, when the bound that is
+  // given lies beyond that period, one of the same length that ends (or starts) at the bound.
+  const open = (side: 'low' | 'high', other: number | undefined): number | undefined => {
+    const window = ctx.window;
+    if (!window) {
+      const bound = side === 'low' ? ctx.lo : ctx.hi;
+      return Number.isFinite(bound) ? bound : undefined;
+    }
+    const length = window[1] - window[0];
+    if (side === 'low') return other === undefined || other > window[0] ? window[0] : Math.max(ctx.lo, other - length);
+    return other === undefined || other < window[1] ? window[1] : Math.min(ctx.hi, other + length);
+  };
+  const lower = min ?? open('low', max);
+  const upper = max ?? open('high', min);
   let dist: Distribution;
   let label: string;
   let boundsAreParameters = false;
+  // Bounds that could not serve as parameters after all (quantiles: a bound inside the outer points) cut instead.
+  let cutsAtMin = false;
+  let cutsAtMax = false;
   // In labels, a place on the scale of a date variable reads as a date; a spread reads in days.
   const at = (x: number): string => (ctx.date && Number.isFinite(x) ? new Date(Math.round(x) * 86_400_000).toISOString().slice(0, 10) : round(x));
   const days = ctx.date ? ' days' : '';
@@ -246,7 +304,16 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
       }
       case 'uniform': {
         if (lower === undefined || upper === undefined) return need('min and max (the schema leaves the range open)');
-        dist = uniform(lower, upper);
+        if (ctx.integers) {
+          // Whole numbers (and days): every one of them from min to max is equally likely, the two ends included.
+          const first = Math.ceil(lower);
+          const last = Math.floor(upper);
+          if (first > last) {
+            issues.error(path, 'bad-range', `No whole number lies between min (${round(lower)}) and max (${round(upper)}).`);
+            return undefined;
+          }
+          dist = discreteUniform(first, last);
+        } else dist = uniform(lower, upper);
         label = `uniform (${at(lower)} to ${at(upper)})`;
         boundsAreParameters = true;
         break;
@@ -256,6 +323,10 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
         if (lower === undefined || upper === undefined) return need('min and max (the schema leaves the range open)');
         const peak = mode ?? mean ?? median;
         if (peak === undefined) return need('mode (the most likely value)');
+        // A most likely date outside the period dates are drawn from by default: the period has to be given.
+        if (ctx.window && (min === undefined || max === undefined) && !(peak >= lower && peak <= upper)) {
+          return need(`min and max around the most likely date (${at(peak)} lies outside ${at(lower)} to ${at(upper)}, the period used when none is given)`);
+        }
         dist = family === 'pert' ? pert(lower, peak, upper) : triangular(lower, peak, upper);
         label = `${family} (${at(lower)} to ${at(upper)}, most likely ${at(peak)})`;
         boundsAreParameters = true;
@@ -285,8 +356,9 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
       case 'beta': {
         const a = number('alpha');
         const b = number('beta');
-        const from = lower ?? 0;
-        const to = upper ?? 1;
+        // On 0 to 1 unless the entry says otherwise: the range of the schema cuts the distribution, it does not stretch it.
+        const from = min ?? 0;
+        const to = max ?? 1;
         if (a !== undefined && b !== undefined) dist = beta(a, b, from, to);
         else if (mean !== undefined && sd !== undefined) {
           const p = betaFromMeanSd(mean, sd, from, to);
@@ -319,8 +391,24 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
       case 't': {
         const df = number('df');
         if (df === undefined) return need('df (degrees of freedom)');
-        dist = studentT(df, mean ?? median ?? 0, number('scale') ?? sd ?? 1);
-        label = `t (${round(df)} degrees of freedom, centre ${at(mean ?? median ?? 0)})`;
+        let scale = number('scale');
+        if (failed) return undefined;
+        if (scale === undefined && sd !== undefined) {
+          // sd is the standard deviation of the variable, as for every other family: scale * sqrt(df / (df - 2)).
+          if (!(df > 2)) {
+            issues.error(
+              path,
+              'bad-distribution',
+              `A t distribution with ${round(df)} degrees of freedom has no standard deviation, so "sd" cannot set its spread.`,
+              'Give "scale" instead of "sd" (or more than 2 degrees of freedom).',
+            );
+            return undefined;
+          }
+          scale = sd * Math.sqrt((df - 2) / df);
+        }
+        const centre = mean ?? median ?? 0;
+        dist = studentT(df, centre, scale ?? 1);
+        label = `t (${round(df)} degrees of freedom, centre ${at(centre)}, scale ${round(scale ?? 1)}${days})`;
         break;
       }
       case 'poisson': {
@@ -371,14 +459,14 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
           bins.push({ min: from, max: to, weight: bin.weight });
         });
         if (failed) return undefined;
+        // The bins say where the values lie: min and max beside them cut the histogram (below).
         dist = histogram(bins);
         label = `histogram (${bins.length} bins, ${at(dist.min)} to ${at(dist.max)})`;
-        boundsAreParameters = true;
         break;
       }
       default: {
         const table = spec.quantiles;
-        if (table === undefined || typeof table !== 'object' || Object.keys(table).length === 0) {
+        if (table === undefined || table === null || typeof table !== 'object' || Array.isArray(table) || Object.keys(table).length === 0) {
           return need('quantiles: { "0.25": …, "0.5": …, "0.75": … }');
         }
         const points: Array<[number, number]> = [];
@@ -395,29 +483,53 @@ export function buildDistribution(spec: DistributionSpec, ctx: DistContext): Bui
         }
         if (failed) return undefined;
         points.sort((a, b) => a[0] - b[0]);
-        // Close the ends: the given bounds, else the schema's, else a little beyond the outer quantiles.
+        // Close the ends: the given bounds, else the schema's, else a little beyond the outer quantiles. For a date
+        // the schema's range is the calendar, which says nothing: a little beyond the outer quantiles, inside it.
         const first = points[0]!;
         const last = points[points.length - 1]!;
-        const spread = Math.max(last[1] - first[1], Math.abs(last[1]) * 0.1, 1e-9);
-        const closeLow = lower !== undefined && lower < first[1] ? lower : first[1] - spread * (first[0] > 0 ? Math.max(first[0] * 2, 0.1) : 0);
-        const closeHigh = upper !== undefined && upper > last[1] ? upper : last[1] + spread * (last[0] < 1 ? Math.max((1 - last[0]) * 2, 0.1) : 0);
+        const spread = Math.max(last[1] - first[1], ctx.date ? 1 : Math.abs(last[1]) * 0.1, 1e-9);
+        const beyondLow = first[1] - spread * (first[0] > 0 ? Math.max(first[0] * 2, 0.1) : 0);
+        const beyondHigh = last[1] + spread * (last[0] < 1 ? Math.max((1 - last[0]) * 2, 0.1) : 0);
+        const schemaLow = ctx.date ? Math.max(ctx.lo, beyondLow) : ctx.lo;
+        const schemaHigh = ctx.date ? Math.min(ctx.hi, beyondHigh) : ctx.hi;
+        const closeLow = min !== undefined && min < first[1] ? min : Number.isFinite(schemaLow) && schemaLow < first[1] ? schemaLow : beyondLow;
+        const closeHigh = max !== undefined && max > last[1] ? max : Number.isFinite(schemaHigh) && schemaHigh > last[1] ? schemaHigh : beyondHigh;
         dist = fromQuantiles(points, closeLow, closeHigh);
         label = `quantiles (${points.length} points, ${at(dist.min)} to ${at(dist.max)})`;
         boundsAreParameters = true;
+        // A bound that lies inside the outer quantiles cannot close an end: it cuts the distribution there.
+        cutsAtMin = min !== undefined && !(min < first[1]);
+        cutsAtMax = max !== undefined && !(max > last[1]);
         break;
       }
     }
   } catch (error) {
-    issues.error(path, 'bad-distribution', (error as Error).message.replace(/^[A-Za-z]+: /, (m) => m));
+    issues.error(
+      path,
+      'bad-distribution',
+      (error as Error).message.replace(/^[A-Za-z]+: /, (m) => m),
+      family === 'beta' && (min === undefined || max === undefined) ? 'A beta distribution lies between 0 and 1 unless you give "min" and "max".' : undefined,
+    );
     return undefined;
   }
   const built: BuiltDistribution = { dist, label: label + note };
-  if (!boundsAreParameters) {
-    if (min !== undefined) built.min = min;
-    if (max !== undefined) built.max = max;
-    if (min !== undefined || max !== undefined) {
-      built.label += `, kept ${min !== undefined ? `at or above ${spec.min}` : ''}${min !== undefined && max !== undefined ? ' and ' : ''}${max !== undefined ? `at or below ${spec.max}` : ''}`;
-    }
+  // Bounds that are not parameters of the family cut it; so does the range of a joint table's cell, whatever the family.
+  let low = min !== undefined && (!boundsAreParameters || cutsAtMin) ? min : undefined;
+  let high = max !== undefined && (!boundsAreParameters || cutsAtMax) ? max : undefined;
+  let lowText = spec.min;
+  let highText = spec.max;
+  if (withinMin !== undefined && (low === undefined || withinMin > low)) {
+    low = withinMin;
+    lowText = ctx.within?.min;
+  }
+  if (withinMax !== undefined && (high === undefined || withinMax < high)) {
+    high = withinMax;
+    highText = ctx.within?.max;
+  }
+  if (low !== undefined) built.min = low;
+  if (high !== undefined) built.max = high;
+  if (low !== undefined || high !== undefined) {
+    built.label += `, kept ${low !== undefined ? `at or above ${lowText}` : ''}${low !== undefined && high !== undefined ? ' and ' : ''}${high !== undefined ? `at or below ${highText}` : ''}`;
   }
   return built;
 }

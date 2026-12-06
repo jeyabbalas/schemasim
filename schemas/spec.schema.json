@@ -363,7 +363,7 @@
         },
         "sequence": {
           "type": "boolean",
-          "description": "In a list entry: number the entries 1, 2, 3…"
+          "description": "Number the entries of a list 1, 2, 3… (on a field of the entries), or the records of the table (on a variable that is in no list)."
         },
         "ascending": {
           "type": "boolean",
@@ -1081,7 +1081,7 @@
       }
     },
     "term": {
-      "description": "One term of a model: what it multiplies (a variable, a level of a variable, or a condition) and one effect size.",
+      "description": "One term of a model: what it multiplies and one effect size. Three forms: \"variable\" with \"level\" (an indicator), \"variable\" with optional \"per\" and \"center\" (a numeric predictor), or \"when\" (an indicator of a condition).",
       "type": "object",
       "properties": {
         "variable": {
@@ -1186,13 +1186,76 @@
       "anyOf": [
         {
           "required": [
+            "variable",
+            "level"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "when"
+                ]
+              },
+              {
+                "required": [
+                  "per"
+                ]
+              },
+              {
+                "required": [
+                  "center"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
             "variable"
-          ]
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "when"
+                ]
+              },
+              {
+                "required": [
+                  "level"
+                ]
+              }
+            ]
+          }
         },
         {
           "required": [
             "when"
-          ]
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "variable"
+                ]
+              },
+              {
+                "required": [
+                  "level"
+                ]
+              },
+              {
+                "required": [
+                  "per"
+                ]
+              },
+              {
+                "required": [
+                  "center"
+                ]
+              }
+            ]
+          }
         }
       ]
     },
@@ -1236,7 +1299,7 @@
               "type": "number",
               "exclusiveMinimum": 0,
               "exclusiveMaximum": 1,
-              "description": "Overall probability of the event among the records the question applies to; the intercept is found by simulation."
+              "description": "Overall probability of the event among the records that hold a substantive value (those who answered); the intercept is found by simulation."
             }
           },
           "required": [
@@ -1341,7 +1404,7 @@
             },
             "mean": {
               "type": "number",
-              "description": "Overall mean among the records the question applies to; the intercept is found by simulation."
+              "description": "Overall mean among the records that hold a number; the intercept is found by simulation."
             },
             "sd": {
               "type": "number",
@@ -1365,11 +1428,8 @@
           "type": "object",
           "properties": {
             "type": {
-              "enum": [
-                "poisson",
-                "negbinomial"
-              ],
-              "description": "Counts: Y ~ Poisson(baseline × Π rate ratios), or negative binomial with \"dispersion\"."
+              "const": "poisson",
+              "description": "Counts: Y ~ Poisson(baseline × Π rate ratios)."
             },
             "terms": {
               "description": "The terms of the model.",
@@ -1390,12 +1450,46 @@
             "mean": {
               "type": "number",
               "exclusiveMinimum": 0,
-              "description": "Overall mean; the intercept is found by simulation."
+              "description": "Overall mean among the records that hold a number; the intercept is found by simulation."
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "negbinomial",
+              "description": "Counts with more spread than Poisson: variance = mean + mean² / dispersion."
+            },
+            "terms": {
+              "description": "The terms of the model.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/term"
+              }
+            },
+            "baseline": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "Mean count in the reference group."
+            },
+            "intercept": {
+              "type": "number",
+              "description": "The same on the log scale."
+            },
+            "mean": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "Overall mean among the records that hold a number; the intercept is found by simulation."
             },
             "dispersion": {
               "type": "number",
-              "exclusiveMinimum": 0,
-              "description": "negbinomial: variance = mean + mean² / dispersion."
+              "minimum": 1e-9,
+              "description": "Variance = mean + mean² / dispersion. A very large value gives Poisson counts."
             }
           },
           "required": [

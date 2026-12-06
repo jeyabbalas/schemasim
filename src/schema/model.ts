@@ -452,7 +452,15 @@ class ModelCompiler {
     const checks: Array<(value: Json) => boolean> = [];
     for (const schema of schemas) {
       domain = intersectDomains(domain, this.domains.of(schema.node, schema.base));
-      if (schema.node !== true) checks.push(this.validators.compile(schema.node, schema.base));
+      if (schema.node !== true) {
+        try {
+          checks.push(this.validators.compile(schema.node, schema.base));
+        } catch (error) {
+          // A malformed keyword: say which variable's schema holds it.
+          if (error instanceof SchemaSimError && error.code === 'schema' && path !== '') throw new SchemaSimError('schema', `${path}: ${error.message}`);
+          throw error;
+        }
+      }
     }
     const check =
       checks.length === 0

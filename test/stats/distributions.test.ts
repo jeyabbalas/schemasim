@@ -932,6 +932,26 @@ describe('piecewise-linear and histogram distributions', () => {
 });
 
 describe('discrete families', () => {
+  it('finds quantiles beyond 2^53, where not every whole number is a number, without searching for ever', () => {
+    // Medians of the order of 1e12 to 1e24 and beyond: the bracket of the search stops shrinking
+    // once its ends are neighbouring numbers.
+    const cases: Distribution[] = [negativeBinomial(1e-12, 1e-24), negativeBinomial(3, 1e-18), geometric(1e-17), geometric(1e-20), poisson(1e17), poisson(4e18)];
+    const started = performance.now();
+    for (const dist of cases) {
+      let previous = -Infinity;
+      for (const p of [1e-9, 0.01, 0.25, 0.5, 0.75, 0.99, 1 - 1e-9]) {
+        const k = dist.quantile(p);
+        expect(Number.isFinite(k), `${dist.name} quantile(${p})`).toBe(true);
+        expect(k).toBeGreaterThanOrEqual(previous);
+        // The answer is the first number at which the distribution function reaches p (up to the slack of a step).
+        expect(dist.cdf(k)).toBeGreaterThanOrEqual(p * (1 - 1e-9));
+        previous = k;
+      }
+      expect(Number.isFinite(dist.isf(0.5))).toBe(true);
+    }
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
   it('Poisson: probabilities, tails and its link to the gamma distribution', () => {
     const dist = poisson(3);
     const masses = [
@@ -949,9 +969,8 @@ describe('discrete families', () => {
       expectClose(dist.sf(k), gammaP(k + 1, 3), 1e-15, `P(X > ${k}) as an incomplete gamma function`);
     }
     expect([dist.mean, dist.sd, dist.min, dist.max]).toEqual([3, Math.sqrt(3), 0, Infinity]);
-    // The median of a Poisson with a large whole-number mean is that mean.
-    expect(poisson(1e6).quantile(0.5)).toBe(1e6);
-    expect(poisson(1e9).quantile(0.5)).toBe(1e9);
+    // The median of a Poisson with a large whole-number mean is that mean, at any size.
+    for (const mean of [1e6, 1e9, 1e12, 1e15]) expect(poisson(mean).quantile(0.5)).toBe(mean);
   });
 
   it('binomial: probabilities, symmetry, its link to the beta function and the degenerate cases', () => {
@@ -969,6 +988,11 @@ describe('discrete families', () => {
     const fair = binomial(12, 0.5);
     for (let k = 0; k <= 12; k++) expectClose(fair.density(k), fair.density(12 - k), 1e-14, `fair coin symmetry at ${k}`);
     expect(fair.quantile(0.5)).toBe(6);
+    // When n p is a whole number it is the median, however large n is.
+    for (const n of [1e6, 1e9, 1e12, 1e15]) {
+      expect(binomial(n, 0.5).quantile(0.5)).toBe(n / 2);
+      expect(binomial(n, 0.25).quantile(0.5)).toBe(n / 4);
+    }
     expect([dist.mean, dist.min, dist.max]).toEqual([3, 0, 10]);
     expectClose(dist.sd, Math.sqrt(2.1), 1e-15, 'sd');
 

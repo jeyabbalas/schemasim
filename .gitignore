@@ -6,6 +6,7 @@ coverage/
 *.tgz
 *.log
 .vite/
+.vitest/
 site/dist/
 # Local, private fixtures (real study schemas) are never committed.
 test/local/

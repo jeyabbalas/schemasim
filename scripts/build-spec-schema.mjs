@@ -64,6 +64,11 @@ const note = { type: 'string', description: 'A note for readers; ignored.' };
 const when = { ...ref('condition'), description: 'The records this applies to.' };
 
 const terms = { description: 'The terms of the model.', type: 'array', items: ref('term') };
+const countModel = {
+  baseline: { type: 'number', exclusiveMinimum: 0, description: 'Mean count in the reference group.' },
+  intercept: { type: 'number', description: 'The same on the log scale.' },
+  mean: { type: 'number', exclusiveMinimum: 0, description: 'Overall mean among the records that hold a number; the intercept is found by simulation.' },
+};
 const model = (type, properties, required = []) => ({ type: 'object', properties: { type, terms, ...properties }, required: ['type', ...required], additionalProperties: false });
 
 const schema = {
@@ -105,7 +110,7 @@ const schema = {
         decimals: { type: 'integer', minimum: 0, maximum: 12, description: 'Decimal places of non-integer values.' },
         present: { ...probability, description: 'For an optional property: the probability that it is present.' },
         unique: { type: 'boolean', description: 'Every record gets a different value (identifiers).' },
-        sequence: { type: 'boolean', description: 'In a list entry: number the entries 1, 2, 3…' },
+        sequence: { type: 'boolean', description: 'Number the entries of a list 1, 2, 3… (on a field of the entries), or the records of the table (on a variable that is in no list).' },
         ascending: { type: 'boolean', description: 'In a list: the values rise from one entry to the next.' },
         count: { description: 'For a list: the number of entries.', anyOf: [{ type: 'integer', minimum: 0 }, ref('count')] },
         include: { description: 'For a list of distinct codes (tick all that apply): the probability that each code is included.', type: 'object', additionalProperties: probability },
@@ -161,7 +166,7 @@ const schema = {
       additionalProperties: { anyOf: [level, { type: 'array', items: level }, ref('valueTest')] },
     },
     term: {
-      description: 'One term of a model: what it multiplies (a variable, a level of a variable, or a condition) and one effect size.',
+      description: 'One term of a model: what it multiplies and one effect size. Three forms: "variable" with "level" (an indicator), "variable" with optional "per" and "center" (a numeric predictor), or "when" (an indicator of a condition).',
       type: 'object',
       properties: {
         variable: { type: 'string', description: 'The predictor. With "level": an indicator of that level; otherwise its numeric value.' },
@@ -177,7 +182,12 @@ const schema = {
       },
       additionalProperties: false,
       oneOf: [{ required: ['beta'] }, { required: ['oddsRatio'] }, { required: ['rateRatio'] }, { required: ['hazardRatio'] }, { required: ['ratio'] }],
-      anyOf: [{ required: ['variable'] }, { required: ['when'] }],
+      // One form per term: a key of another form beside it would have no effect, which the library reports as an error.
+      anyOf: [
+        { required: ['variable', 'level'], not: { anyOf: [{ required: ['when'] }, { required: ['per'] }, { required: ['center'] }] } },
+        { required: ['variable'], not: { anyOf: [{ required: ['when'] }, { required: ['level'] }] } },
+        { required: ['when'], not: { anyOf: [{ required: ['variable'] }, { required: ['level'] }, { required: ['per'] }, { required: ['center'] }] } },
+      ],
     },
     model: {
       description: 'A regression model on other variables.',
@@ -186,7 +196,7 @@ const schema = {
           event: { ...level, description: 'The level whose probability is modelled. Default: 1, true or "Yes".' },
           baseline: { type: 'number', exclusiveMinimum: 0, exclusiveMaximum: 1, description: 'Probability of the event in the reference group (every term zero).' },
           intercept: { type: 'number', description: 'The same on the log-odds scale.' },
-          prevalence: { type: 'number', exclusiveMinimum: 0, exclusiveMaximum: 1, description: 'Overall probability of the event among the records the question applies to; the intercept is found by simulation.' },
+          prevalence: { type: 'number', exclusiveMinimum: 0, exclusiveMaximum: 1, description: 'Overall probability of the event among the records that hold a substantive value (those who answered); the intercept is found by simulation.' },
         }),
         model({ const: 'ordinal', description: 'Proportional odds over ordered levels.' }, {
           baseline: { description: 'Probabilities of the levels, in order, in the reference group.', type: 'object', minProperties: 2, additionalProperties: { type: 'number', exclusiveMinimum: 0 } },
@@ -205,15 +215,14 @@ const schema = {
         model({ const: 'linear', description: 'Y ~ Normal(intercept + Σ terms, sd); log Y with "link": "log".' }, {
           intercept: { type: 'number', description: 'Mean in the reference group (of log Y with a log link).' },
           baseline: { type: 'number', description: 'The same; with a log link, the median in the reference group.' },
-          mean: { type: 'number', description: 'Overall mean among the records the question applies to; the intercept is found by simulation.' },
+          mean: { type: 'number', description: 'Overall mean among the records that hold a number; the intercept is found by simulation.' },
           sd: { type: 'number', exclusiveMinimum: 0, description: 'Residual standard deviation (of log Y with a log link).' },
           link: { enum: ['identity', 'log'] },
         }, ['sd']),
-        model({ enum: ['poisson', 'negbinomial'], description: 'Counts: Y ~ Poisson(baseline × Π rate ratios), or negative binomial with "dispersion".' }, {
-          baseline: { type: 'number', exclusiveMinimum: 0, description: 'Mean count in the reference group.' },
-          intercept: { type: 'number', description: 'The same on the log scale.' },
-          mean: { type: 'number', exclusiveMinimum: 0, description: 'Overall mean; the intercept is found by simulation.' },
-          dispersion: { type: 'number', exclusiveMinimum: 0, description: 'negbinomial: variance = mean + mean² / dispersion.' },
+        model({ const: 'poisson', description: 'Counts: Y ~ Poisson(baseline × Π rate ratios).' }, countModel),
+        model({ const: 'negbinomial', description: 'Counts with more spread than Poisson: variance = mean + mean² / dispersion.' }, {
+          ...countModel,
+          dispersion: { type: 'number', minimum: 1e-9, description: 'Variance = mean + mean² / dispersion. A very large value gives Poisson counts.' },
         }),
         model({ const: 'survival', description: 'Time to event: Weibull baseline, proportional hazards.' }, {
           shape: { type: 'number', exclusiveMinimum: 0, description: 'Weibull shape: 1 constant hazard, above 1 rising with time. Default 1.' },

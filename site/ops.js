@@ -41,7 +41,18 @@ export const ops = {
   /** Problems that can be seen without simulating anything. */
   lint(input) {
     const simulator = new S.Simulator({ ...options(input), lenient: true, calibrationRecords: 0 });
-    return { issues: simulator.issues, mentioned: Object.keys(input.spec?.variables ?? {}).length };
+    // The variables the specification says something about, wherever it says it (variables, missing, joint,
+    // correlations): the same count the check report gives as "specified".
+    const notes = simulator.applied.notes;
+    let mentioned = 0;
+    let total = 0;
+    for (const target of simulator.applied.registry.targets.values()) {
+      const variable = target.isVariable ? target.scope.model.variables[target.owner] : undefined;
+      if (variable?.forbidden) continue;
+      total++;
+      if (notes.has(target.path)) mentioned++;
+    }
+    return { issues: simulator.issues, mentioned, total };
   },
 
   /** The pilot simulation and its report. */
@@ -61,7 +72,7 @@ export const ops = {
     const started = performance.now();
     const simulator = simulatorFor(input);
     const prepared = performance.now();
-    const retriesBefore = simulator.diagnostics.retries;
+    const retriedBefore = simulator.diagnostics.retried;
     const bytes = await simulator.encode(input.format, {
       records: input.records,
       onProgress: (written, total) => progress?.({ written, total }),
@@ -73,7 +84,7 @@ export const ops = {
       records: input.records,
       columns: simulator.columns().map((column) => column.name),
       seed: simulator.seed,
-      retries: simulator.diagnostics.retries - retriesBefore,
+      retried: simulator.diagnostics.retried - retriedBefore,
       prepareMs: prepared - started,
       writeMs: finished - prepared,
     };

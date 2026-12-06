@@ -2,24 +2,27 @@
  * Applying a specification to an engine: every entry becomes a source (how a value is drawn),
  * a masker (when it goes missing), a latent variable or a copula block on the plans.
  */
+import { SchemaSimError } from '../errors.js';
 import { isObject, valueKey, type Json } from '../json.js';
 import type { Engine } from '../engine/engine.js';
 import type { RecordPlan } from '../engine/record.js';
 import { OMIT, type Computed, type Dynamic, type Frame, type Gen, type Marginal, type Masker, type Selection, type Source } from '../engine/types.js';
-import type { ArrayPlan, ValuePlan } from '../engine/value.js';
+import { LookupPlan, type ArrayPlan, type ValuePlan } from '../engine/value.js';
+import { NumSet } from '../schema/numset.js';
 import { lognormal, negativeBinomial, normal, poisson, truncate, truncateRounded, weibull, type Distribution, type Truncated } from '../stats/distributions.js';
 import { cholesky, isCorrelationMatrix, kendallToPearson, minEigenvalue, nearestCorrelation, spearmanToPearson } from '../stats/linalg.js';
 import { expit, logit } from '../stats/special.js';
 import { compileCondition, compileTerms, describeCondition, refer, type Site, type Test } from './conditions.js';
 import { buildDistribution, distributionKeys, hasDistribution } from './dist.js';
 import { FormulaError, compileFormula } from './expr.js';
-import { didYouMean, type Issues } from './issues.js';
-import { buildMarginal, freeChoices, hasMarginal, numericCells, type MarginalInput } from './marginal.js';
+import { didYouMean, Issues } from './issues.js';
+import { buildMarginal, copulaView, distContext, freeChoices, hasMarginal, numericCells, type CopulaView, type MarginalInput } from './marginal.js';
 import { Registry, describeLevels, findLevel, kindReader, numericReader, reader, type Target } from './targets.js';
 import type {
   CaseSpec,
   CorrelationSpec,
   CountSpec,
+  DistributionSpec,
   JointSpec,
   LatentSpec,
   Level,
@@ -76,6 +79,15 @@ export interface AppliedSpec {
 
 type Selector = (frame: Frame, gen: Gen) => Selection;
 
+/** A compiled formula. */
+type Evaluate = ((frame: Frame) => number | string | boolean | undefined) & {
+  /**
+   * After a call that gave no value: whether an input it read holds a missing code, and none a "not applicable" code.
+   * The derived value is then missing rather than not applicable.
+   */
+  missing(): boolean;
+};
+
 interface Compiled {
   select: Selector;
   how: How;
@@ -98,6 +110,31 @@ const COUNT_KEYS = ['probabilities', 'equals', 'formula', 'cases', 'when', ...di
 const LATENT_KEYS = ['probabilities', 'values', 'value', 'formula', 'model', 'cases', 'when', 'note', ...distributionKeys()];
 const MISSING_KEYS = ['rate', 'cases', 'model', 'as', 'omit', 'note'];
 const MODEL_TYPES = ['logistic', 'ordinal', 'multinomial', 'linear', 'poisson', 'negbinomial', 'survival'];
+/** The smallest dispersion a negative binomial model takes: below it the variance (mean + mean² / dispersion) is beyond any count. */
+const MIN_DISPERSION = 1e-9;
+
+/** x kept between lo and hi (lo when it is not a number), so that a model never hands a distribution a parameter it cannot use. */
+const within = (x: number, lo: number, hi: number): number => (x >= lo ? (x < hi ? x : hi) : lo);
+
+/** The mean of a count model from its logarithm: between 1e-300 (the count is then always 0) and 1e12. */
+const countMean = (log: number): number => within(Math.exp(log), 1e-300, 1e12);
+
+/**
+ * The distribution of a count with this mean: Poisson, or negative binomial with the given dispersion. A dispersion a
+ * billion times the mean is the Poisson distribution to every digit that is kept, and is drawn as one; the probability
+ * of the other parameterisation does not go below 1e-12, where counts would pass the largest whole number.
+ */
+const countDistribution = (mean: number, dispersion: number | undefined): Distribution =>
+  dispersion === undefined || mean < 1e-9 * (dispersion + mean) ? poisson(mean) : negativeBinomial(dispersion, Math.max(dispersion / (dispersion + mean), 1e-12));
+
+/** ln of the mean of exp(x) over the samples, without overflow. */
+function logMeanExp(samples: readonly number[]): number {
+  let top = -Infinity;
+  for (const x of samples) if (x > top) top = x;
+  let sum = 0;
+  for (const x of samples) sum += Math.exp(x - top);
+  return top + Math.log(sum / samples.length);
+}
 
 function checkKeys(value: object, allowed: readonly string[], where: string, issues: Issues): void {
   for (const key of Object.keys(value)) {
@@ -159,19 +196,43 @@ class Applier {
     const { spec, issues } = this;
     if (spec.variables === undefined) return;
     if (!isObject(spec.variables as Json)) {
-      issues.error('variables', 'bad-variables', '"variables" maps variable paths to their specification.');
+      issues.error('variables', 'malformed-entry', '"variables" maps variable paths to their specification: { "age": { "mean": 55, "sd": 8 } }.');
       return;
     }
     for (const [path, entry] of Object.entries(spec.variables)) {
       const where = `variables.${path}`;
       if (!isObject(entry as Json)) {
-        issues.error(where, 'bad-entry', 'A variable specification is an object, e.g. { "mean": 55, "sd": 8 }.');
+        issues.error(where, 'malformed-entry', 'A variable specification is an object, e.g. { "mean": 55, "sd": 8 }.');
         continue;
       }
-      const target = this.registry.target(path, where, issues);
-      if (!target) continue;
-      checkKeys(entry, VARIABLE_KEYS, where, issues);
-      this.applyVariable(target, entry, where);
+      this.guarded(where, () => {
+        const target = this.registry.target(path, where, issues);
+        if (!target) return;
+        checkKeys(entry, VARIABLE_KEYS, where, issues);
+        this.applyVariable(target, entry, where);
+      });
+    }
+  }
+
+  /**
+   * Compile one entry of the specification. Whatever goes wrong in it that no check foresaw (a
+   * value of the wrong kind somewhere inside: text where a list is expected, a list where an
+   * object is) is an error at that entry, like any other, and the other entries are still read.
+   */
+  private guarded<T>(where: string, compile: () => T): T | undefined {
+    try {
+      return compile();
+    } catch (error) {
+      if (error instanceof SchemaSimError) throw error;
+      const detail = error instanceof Error ? error.message : String(error);
+      const key = /\(reading '([^']+)'\)/.exec(detail)?.[1];
+      this.issues.error(
+        where,
+        'malformed-entry',
+        `This entry could not be read: something in it is not of the kind its key takes${key !== undefined ? ` (where "${key}" is expected)` : ''}. [${detail}]`,
+        'Compare the entry with the reference: an object where an object is expected, a list where a list is, numbers where numbers are.',
+      );
+      return undefined;
     }
   }
 
@@ -192,22 +253,51 @@ class Applier {
     const source: Source = plan.source ?? { parents: [] };
     let hasSource = plan.source !== undefined;
     const wantsValue = VALUE_KEYS.some((key) => (entry as Record<string, unknown>)[key] !== undefined);
+    // "unique": 1 or "sequence": "yes" must not be passed over in silence.
+    for (const key of ['unique', 'sequence'] as const) {
+      if (entry[key] !== undefined && typeof entry[key] !== 'boolean') issues.error(`${where}.${key}`, 'malformed-entry', `"${key}" is true or false.`);
+    }
     const takenBy = this.taken.get(target.path);
     if (takenBy !== undefined) {
-      const conflicting = ['probabilities', 'weights', 'values', 'value', 'formula', 'model', 'cases'].filter((key) => (entry as Record<string, unknown>)[key] !== undefined);
+      const conflicting = [
+        ...['probabilities', 'weights', 'values', 'value', 'formula', 'model', 'cases'].filter((key) => (entry as Record<string, unknown>)[key] !== undefined),
+        ...(['unique', 'sequence'] as const).filter((key) => entry[key] === true),
+      ];
       if (conflicting.length > 0) {
         issues.error(where, 'conflict', `${target.path} is already determined by ${takenBy}; "${conflicting.join('", "')}" cannot also apply.`, 'Keep only its distribution (used within ranges of the table), or remove it from the table.');
       }
     } else if (entry.unique === true || entry.sequence === true) {
       if (wantsValue) issues.error(where, 'conflict', `"${entry.unique ? 'unique' : 'sequence'}" generates the values itself; remove the other value keys.`);
-      const made = entry.unique ? engine.uniqueSource(plan) : engine.sequenceSource(plan);
-      if (!made) {
-        issues.error(where, 'not-enumerable', `The values of ${target.path} cannot be enumerated (it needs a pattern or a range of whole numbers).`);
+      // Outside any list (and any lookup) there are no entries to number: "sequence" then numbers the records themselves.
+      const repeated = entry.unique ? undefined : this.repeatedIn(target);
+      const numbersRecords = !entry.unique && repeated === undefined;
+      // Inside a list, the place of an entry is known to the fields of the entry only: not to the values of a list of
+      // values, nor to the fields of a group within the entry. The values of a lookup have no order at all.
+      const misplaced = !entry.unique && !numbersRecords && !(target.isVariable && engine.arraysOf(target.scope).length > 0);
+      const made = misplaced ? undefined : entry.unique ? engine.uniqueSource(plan) : numbersRecords ? this.recordNumbers(plan) : engine.sequenceSource(plan);
+      if (misplaced) {
+        issues.error(
+          where,
+          'not-in-a-list',
+          `"sequence" numbers the entries of a list through a field of the entries; ${target.path} is ${
+            repeated === 'lookup' ? 'in a lookup, whose values have no order' : target.isVariable ? 'a field of a group inside them' : 'a value of a list, not a field of its entries'
+          }.`,
+          repeated === 'lookup' ? undefined : target.isVariable ? 'Number a field of the entries themselves.' : engine.arraysWithElement(plan).length > 0 ? 'For values that rise along the list, use "ascending".' : undefined,
+        );
+      } else if (!made) {
+        issues.error(
+          where,
+          'not-enumerable',
+          numbersRecords
+            ? `"sequence" numbers the records 1, 2, 3 …, and ${target.path} has no range of numbers that holds 1.`
+            : `The values of ${target.path} cannot be enumerated (it needs a pattern, a range of whole numbers or a list of codes).`,
+          numbersRecords ? 'It needs a variable whose numbers start at 1 or below. For identifiers of another form, use "unique".' : undefined,
+        );
       } else {
         Object.assign(source, made);
         hasSource = true;
         note.how = entry.unique ? 'identifier' : 'sequence';
-        note.summary = [entry.unique ? 'a different value in every record' : 'numbers the entries of the list in order'];
+        note.summary = [entry.unique ? 'a different value in every record' : numbersRecords ? 'numbers the records 1, 2, 3 …' : 'numbers the entries of the list in order'];
       }
     } else if (wantsValue) {
       const compiled = this.compileEntry(target, entry, where, site);
@@ -247,10 +337,8 @@ class Applier {
       else if (arrays.length === 0) issues.error(`${where}.ascending`, 'not-in-a-list', `"ascending" applies to the values of a list, or to a field of its entries; ${target.path} is neither.`);
       else {
         const field = target.isVariable ? target.scope.model.variables[target.owner]!.name : undefined;
-        for (const array of arrays) {
-          array.ascending = entry.ascending ? (field === undefined ? { plan } : { field, plan }) : undefined;
-          array.ascendingDecided = true;
-        }
+        // Each field is decided for itself: making one rise leaves the others (a time key that rises by default) as they are.
+        for (const array of arrays) array.rise(plan, field, entry.ascending);
         if (entry.ascending) note.summary.push('rises from one entry of the list to the next');
       }
     }
@@ -262,7 +350,8 @@ class Applier {
       } else {
         const array = arrays[0]!;
         if (entry.count !== undefined) {
-          const count = this.compileCount(array, entry.count, `${where}.count`, site);
+          const asked = entry.count;
+          const count = this.guarded(`${where}.count`, () => this.compileCount(array, asked, `${where}.count`, site));
           if (count) {
             array.count = count.fn;
             note.count = count.summary;
@@ -273,6 +362,58 @@ class Applier {
     }
     for (const name of site.reads) if (!note.reads.includes(name)) note.reads.push(name);
     if (hasSource) plan.source = source;
+  }
+
+  /** What a record holds several of the value in, looking outwards from the value: a list, a lookup, or neither (one value in a record). */
+  private repeatedIn(target: Target): 'list' | 'lookup' | undefined {
+    if (!target.isVariable) return this.inLookup(target.plan) ? 'lookup' : 'list';
+    for (let record: RecordPlan | undefined = target.scope; record; record = this.registry.containers.get(record)?.record) {
+      if (this.engine.arraysOf(record).length > 0) return 'list';
+      if (this.inLookup(record)) return 'lookup';
+    }
+    return undefined;
+  }
+
+  /** Is this what the values of a lookup are: the value itself, or the group that each of them is? */
+  private inLookup(what: ValuePlan | RecordPlan): boolean {
+    for (const plan of this.engine.allValuePlans()) {
+      for (const cell of plan.cells) {
+        if (cell.type !== 'object' || !(cell.plan instanceof LookupPlan)) continue;
+        const value = cell.plan.value;
+        if (value === what || value.cells.some((inner) => inner.type === 'object' && inner.plan === what)) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * "sequence" for a variable that is in no list: record k of the dataset (counted from 0, so
+   * also where a run starts further on or is made in parts) holds the number k + 1. As with an
+   * identifier, the table can then have no more records than the variable has numbers for
+   * them. Undefined when the variable cannot hold the number 1.
+   */
+  private recordNumbers(plan: ValuePlan): Source | undefined {
+    for (const cell of numericCells(plan)) {
+      if (cell.backing || !cell.set.has(1) || !plan.model.check(1)) continue;
+      // 1, 2, 3 … as far as the run of allowed numbers that holds 1 goes.
+      let last = 1;
+      for (const piece of cell.set.pieces()) {
+        if (piece.lo > 1 || piece.hi < 1 || (piece.kind !== 'int' && piece.kind !== 'real')) continue;
+        last = piece.kind === 'real' && piece.hiOpen && Number.isInteger(piece.hi) ? piece.hi - 1 : Math.floor(piece.hi);
+      }
+      const out: Computed = { kind: 'computed', value: undefined };
+      return {
+        parents: [],
+        capacity: last,
+        select: (_frame, gen) => {
+          // While a model is fitted to its overall figure, more records may be drawn than the table can have: they
+          // stand for the population, and beyond the last number they hold any number the schema allows.
+          out.value = gen.recordIndex < last || !gen.observing ? gen.recordIndex + 1 : undefined;
+          return out;
+        },
+      };
+    }
+    return undefined;
   }
 
   private applyInclude(array: ArrayPlan, include: Record<string, number>, where: string, note: VariableNote): void {
@@ -351,6 +492,8 @@ class Applier {
     const compiled: Array<{ test: Test | undefined; body: Compiled }> = [];
     const summary: string[] = [];
     let closed = false;
+    /** Some case takes parameters of its distribution from the keys beside "cases". */
+    let shared = false;
     entry.cases.forEach((item, i) => {
       const here = `${where}.cases[${i}]`;
       if (!isObject(item as Json)) {
@@ -367,14 +510,14 @@ class Applier {
       const standalone = own.formula !== undefined || own.model !== undefined || own.value !== undefined;
       const inherited: Record<string, unknown> = {};
       if (!standalone) {
-        for (const [key, value] of Object.entries(base)) if (key !== 'formula' && key !== 'model' && key !== 'value') inherited[key] = value;
         // A case that lists its own levels or values replaces the default's, rather than adding to them.
-        if (own.probabilities !== undefined || own.weights !== undefined || own.values !== undefined) {
-          delete inherited.probabilities;
-          delete inherited.weights;
-          delete inherited.values;
+        if (own.probabilities === undefined && own.weights === undefined && own.values === undefined) {
+          for (const key of ['probabilities', 'weights', 'values']) if (base[key] !== undefined) inherited[key] = base[key];
         }
-        if (hasDistribution(own)) for (const key of distributionKeys()) delete inherited[key];
+        // Of the distribution it takes what it does not give itself: an sd for its mean, the bounds, the family.
+        const distribution = this.inheritedDistribution(target, base, own as Record<string, unknown>);
+        Object.assign(inherited, distribution);
+        if (Object.keys(distribution).some((key) => key !== 'min' && key !== 'max')) shared = true;
       }
       const merged = { ...inherited, ...own } as CaseSpec;
       const body = this.compileEntry(target, merged, here, site);
@@ -386,10 +529,13 @@ class Applier {
     });
     if (compiled.length === 0) return undefined;
     let otherwise: Selector;
+    /** What is written beside "cases", as the specification of the records that no case covers. */
+    let fallback: Compiled | undefined;
+    const remaining = closed ? {} : this.fallbackOf(target, base, shared);
     if (closed) {
       otherwise = () => target.plan.defaultMarginal;
-    } else if (Object.keys(base).length > 0) {
-      const fallback = this.compileEntry(target, base as CaseSpec, where, site);
+    } else if (Object.keys(remaining).length > 0) {
+      fallback = this.compileEntry(target, remaining as CaseSpec, where, site);
       if (!fallback) return undefined;
       otherwise = fallback.select;
       summary.push(`otherwise: ${fallback.summary.join('; ')}`);
@@ -397,41 +543,173 @@ class Applier {
       otherwise = () => target.plan.defaultMarginal;
       summary.push('otherwise: any value the schema allows');
     }
-    const observers = compiled.map((c) => c.body.observe).filter((f): f is NonNullable<typeof f> => f !== undefined);
+    // A model that is fitted to an overall figure learns from the records its own branch drew, and from no others:
+    // the branch that drew the record at hand is remembered until the value is shown to it.
+    const otherwiseObserve = fallback?.observe;
+    let drew: Compiled['observe'];
     const result: Compiled = {
       how: 'cases',
       summary,
       derived: compiled.every((c) => c.body.derived === true) && closed,
       select: (frame, gen) => {
-        for (const item of compiled) if (!item.test || item.test(frame)) return item.body.select(frame, gen);
+        for (const item of compiled) {
+          if (!item.test || item.test(frame)) {
+            drew = item.body.observe;
+            return item.body.select(frame, gen);
+          }
+        }
+        drew = otherwiseObserve;
         return otherwise(frame, gen);
       },
     };
-    if (observers.length > 0) result.observe = (value) => observers.forEach((observe) => observe(value));
+    if (otherwiseObserve !== undefined || compiled.some((c) => c.body.observe !== undefined)) {
+      result.observe = (value) => {
+        const observe = drew;
+        drew = undefined;
+        if (observe) observe(value);
+      };
+    }
+    const fitted = this.fittedFigure(target, compiled.map((c) => c.body), fallback, closed);
+    if (fitted) result.calibrated = fitted;
     return result;
   }
 
+  /**
+   * The figure the models of a variable with cases were fitted to, for the check report, which
+   * sets it beside the figure simulated among all the substantive values of the variable. That
+   * comparison says something only when the fitted branches share one figure and no other
+   * branch draws a substantive value (the other cases hold special codes); otherwise undefined.
+   */
+  private fittedFigure(target: Target, cases: Compiled[], fallback: Compiled | undefined, closed: boolean): Compiled['calibrated'] {
+    const branches = fallback ? [...cases, fallback] : cases;
+    const figure = branches.find((branch) => branch.calibrated !== undefined)?.calibrated;
+    if (!figure) return undefined;
+    // With neither a default case nor a fallback, the records no case covers get any value the schema allows.
+    if (!closed && !fallback) return undefined;
+    const kinds = target.plan.model.cells;
+    const eventKey = figure.event === undefined ? undefined : valueKey(figure.event);
+    for (const branch of branches) {
+      const own = branch.calibrated;
+      if (own) {
+        if (own.target !== figure.target || own.describe !== figure.describe || (own.event === undefined ? undefined : valueKey(own.event)) !== eventKey) return undefined;
+      } else if (!branch.marginal || branch.marginal.choices.some((choice) => choice.weight > 0 && kinds[choice.cell]!.kind === 'value')) {
+        return undefined;
+      }
+    }
+    return figure;
+  }
+
+  /**
+   * The distribution keys a case takes from the keys written beside "cases": those it does not
+   * give itself. Where they would leave one of the case's own parameters without effect (the
+   * case gives median and iqr, the keys beside "cases" mean and sd), the case's own describe
+   * the distribution and only the bounds and the family are taken.
+   */
+  private inheritedDistribution(target: Target, base: Record<string, unknown>, own: Record<string, unknown>): Record<string, unknown> {
+    const keys = distributionKeys();
+    const inherited: Record<string, unknown> = {};
+    for (const key of keys) if (base[key] !== undefined && own[key] === undefined) inherited[key] = base[key];
+    const parameters = keys.filter((key) => own[key] !== undefined && key !== 'min' && key !== 'max' && key !== 'dist');
+    if (parameters.length === 0 || Object.keys(inherited).length === 0 || numericCells(target.plan).length === 0) return inherited;
+    // Does every parameter of the case still count when all is put together? Leaving it out must change the distribution.
+    const label = (spec: Record<string, unknown>): string | undefined => {
+      try {
+        return buildDistribution(spec as DistributionSpec, distContext(target.plan, '', new Issues()))?.label;
+      } catch {
+        return undefined;
+      }
+    };
+    const full: Record<string, unknown> = { ...inherited };
+    for (const key of keys) if (own[key] !== undefined) full[key] = own[key];
+    const whole = label(full);
+    const counts = (key: string): boolean => {
+      const without: Record<string, unknown> = { ...full };
+      delete without[key];
+      return label(without) !== whole;
+    };
+    if (whole !== undefined && parameters.every(counts)) return inherited;
+    const names = own.dist !== undefined || own.bins !== undefined || own.quantiles !== undefined;
+    const kept: Record<string, unknown> = {};
+    for (const key of names ? ['min', 'max'] : ['min', 'max', 'dist']) if (inherited[key] !== undefined) kept[key] = inherited[key];
+    return kept;
+  }
+
+  /**
+   * The keys beside "cases" as the specification of the records that no case covers. Parameters
+   * that make no distribution by themselves and that the cases complete (an sd beside cases
+   * that each give a mean) are there to be inherited: they are left out here, and those records
+   * get any value the schema allows, within min and max and with the levels listed.
+   */
+  private fallbackOf(target: Target, base: Record<string, unknown>, shared: boolean): Record<string, unknown> {
+    if (!shared || base.formula !== undefined || base.model !== undefined || base.value !== undefined || numericCells(target.plan).length === 0) return base;
+    const keys = distributionKeys();
+    const own: Record<string, unknown> = {};
+    for (const key of keys) if (base[key] !== undefined) own[key] = base[key];
+    const scratch = new Issues();
+    let built: unknown;
+    try {
+      built = buildDistribution(own as DistributionSpec, distContext(target.plan, '', scratch));
+    } catch {
+      return base;
+    }
+    if (built !== undefined || scratch.errors.some((issue) => issue.code !== 'incomplete-distribution')) return base;
+    const rest: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(base)) if (key === 'min' || key === 'max' || !keys.includes(key)) rest[key] = value;
+    return rest;
+  }
+
   /** A formula as a reader of the current frame. */
-  private formula(source: string, where: string, site: Site): ((frame: Frame) => number | string | boolean | undefined) | undefined {
+  private formula(source: string, where: string, site: Site): Evaluate | undefined {
+    if (typeof source !== 'string' || source.trim() === '') {
+      this.issues.error(where, 'bad-formula', 'A formula is text, e.g. "weight / (height / 100) ^ 2".');
+      return undefined;
+    }
     let current: Frame;
+    /** While the formula is worked out: did it read, as a number, an input that holds a missing code, or one that did not apply? */
+    let readMissing = false;
+    let readStructural = false;
+    /** The name of the variable being specified, when the formula reads it. */
+    let own: string | undefined;
     try {
       const compiled = compileFormula(source, (name) => {
         const ref = this.registry.resolve(name, site.scope, site.owner);
-        if (!ref) return undefined;
+        if (!ref) {
+          if (own === undefined && this.registry.resolve(name, site.scope)) own = name;
+          return undefined;
+        }
         if (site.owner >= 0) this.registry.depend(site.scope, site.owner, ref);
         site.reads.add(name);
         const read = reader(ref);
         const numeric = numericReader(ref);
         const kind = kindReader(ref);
-        return { numeric: () => numeric(current), raw: () => read(current), kind: () => kind(current) };
+        return {
+          numeric: () => {
+            const x = numeric(current);
+            if (x !== x) {
+              // Not a number: a special code, or nothing at all. What kind decides the code of the result.
+              const found = kind(current);
+              if (found === 'missing') readMissing = true;
+              else if (found === 'structural') readStructural = true;
+            }
+            return x;
+          },
+          raw: () => read(current),
+          kind: () => kind(current),
+        };
       });
-      return (frame) => {
+      const evaluate = (frame: Frame): number | string | boolean | undefined => {
         current = frame;
+        readMissing = readStructural = false;
         return compiled.evaluate();
       };
+      return Object.assign(evaluate, { missing: () => readMissing && !readStructural });
     } catch (error) {
       if (error instanceof FormulaError) {
         const hint = /Unknown variable "(.+)"/.exec(error.message);
+        if (hint && hint[1] === own) {
+          this.issues.error(where, 'self-reference', `"${own}" is the variable being specified; it cannot depend on itself.`);
+          return undefined;
+        }
         this.issues.error(where, 'bad-formula', `${error.message} (position ${error.offset + 1} of the formula).`, hint ? didYouMean(hint[1]!, this.registry.visible(site.scope)) || undefined : undefined);
         return undefined;
       }
@@ -453,6 +731,7 @@ class Applier {
       derived: true,
       select: (frame) => {
         out.value = evaluate(frame);
+        out.missing = out.value === undefined && evaluate.missing();
         return out;
       },
     };
@@ -476,6 +755,53 @@ class Applier {
     const calibration: Calibration = { path, describe, target, samples: null, intercept: initial, solve };
     this.calibrations.push(calibration);
     return calibration;
+  }
+
+  /**
+   * The special codes written beside a model that names its own levels (`"probabilities": { "-999": 0.02 }`
+   * beside an ordinal or multinomial model). Each keeps its share of the records whatever the terms say, so it
+   * is returned with that share and with its odds against the records that answered. Anything else beside
+   * such a model would have no effect and is reported; undefined then.
+   */
+  private codesBeside(target: Target, entry: VariableSpec | CaseSpec, where: string): Array<{ choice: Marginal['choices'][number]; share: number; odds: number }> | undefined {
+    const { issues } = this;
+    const plan = target.plan;
+    const cells = plan.model.cells;
+    const given = entry as Record<string, unknown>;
+    const idle = ['values', ...distributionKeys()].filter((key) => given[key] !== undefined);
+    if (idle.length > 0) {
+      issues.error(where, 'conflict', `The model gives the levels of ${target.path} with its "baseline", so "${idle.join('", "')}" beside it would have no effect.`, 'Beside this model, "probabilities" may give the share of special codes: { "-999": 0.02 }.');
+      return undefined;
+    }
+    const tableKey = given.probabilities !== undefined ? 'probabilities' : 'weights';
+    const table = given[tableKey];
+    if (table === undefined) return [];
+    const base = this.baseMarginal(target, entry, where);
+    if (!base) return undefined;
+    const substantive = Object.keys(table as object).filter((key) => {
+      const found = key === '*' ? undefined : findLevel(plan, key);
+      return found !== undefined && cells[found.cell]!.kind === 'value';
+    });
+    if (substantive.length > 0) {
+      issues.error(
+        `${where}.${tableKey}`,
+        'conflict',
+        `The model gives the probabilities of the substantive levels with its "baseline", so ${substantive.map((key) => JSON.stringify(key)).join(', ')} here would have no effect.`,
+        'Keep only the special codes beside the model.',
+      );
+      return undefined;
+    }
+    let all = 0;
+    let special = 0;
+    for (const choice of base.choices) {
+      all += choice.weight;
+      if (cells[choice.cell]!.kind !== 'value') special += choice.weight;
+    }
+    if (!(special < all)) {
+      issues.error(`${where}.${tableKey}`, 'bad-model', `The special codes beside the model take every record of ${target.path}; nothing is left for the model.`, tableKey === 'weights' ? 'Give the weight of the other records with "*".' : undefined);
+      return undefined;
+    }
+    return base.choices.filter((choice) => choice.weight > 0 && cells[choice.cell]!.kind !== 'value').map((choice) => ({ choice, share: choice.weight / all, odds: choice.weight / (all - special) }));
   }
 
   private compileModel(target: Target, entry: VariableSpec | CaseSpec, model: ModelSpec, where: string, site: Site): Compiled | undefined {
@@ -510,15 +836,52 @@ class Applier {
           choices.push({ cell: event.cell, value: event.value, weight: 0 });
           e = choices.length - 1;
         }
+        // The event may be one number of a range (0 and 1 declared as the whole numbers from 0 to 1):
+        // the records without the event then take the other numbers of that range, not the event again.
+        const home = plan.cells[event.cell]!;
+        if (home.type === 'number') {
+          const at = typeof event.value === 'number' ? event.value : home.backing && typeof event.value === 'string' ? home.backing.decode(event.value) : Number.NaN;
+          const taken = NumSet.of(at);
+          for (let i = 0; i < choices.length; i++) {
+            const choice = choices[i]!;
+            if (i === e || choice.cell !== event.cell || choice.value !== undefined) continue;
+            const others = (choice.set ?? home.set).minus(taken);
+            if (others.isEmpty) choice.weight = 0;
+            else if (others.size === 1) {
+              choice.value = home.backing ? home.backing.encode(others.hull[0]) : others.hull[0];
+              delete choice.set;
+            } else choice.set = others;
+          }
+        }
+        // Special codes written beside the model keep their share of the records whatever the terms say. The model
+        // decides among the substantive levels, so its probabilities are probabilities among those who answered.
+        const kinds = plan.model.cells;
+        let all = 0;
+        let special = 0;
         let rest = 0;
         choices.forEach((choice, i) => {
-          if (i !== e) rest += choice.weight;
+          all += choice.weight;
+          if (i === e) return;
+          if (kinds[choice.cell]!.kind === 'value') rest += choice.weight;
+          else special += choice.weight;
         });
         if (!(rest > 0)) {
-          issues.error(where, 'bad-model', `${plan.model.path} has no other level for the records without the event.`);
+          issues.error(
+            where,
+            'bad-model',
+            `${plan.model.path} has no other substantive level for the records without the event.`,
+            special > 0 ? 'Its special codes keep their own share of the records beside a model. If one of them stands for "no", reclassify it under "kinds".' : undefined,
+          );
           return undefined;
         }
-        const share = choices.map((choice, i) => (i === e ? 0 : choice.weight / rest));
+        const answered = 1 - special / all;
+        const fixed = new Float64Array(choices.length);
+        const share = new Float64Array(choices.length);
+        choices.forEach((choice, i) => {
+          if (i === e) return;
+          if (kinds[choice.cell]!.kind === 'value') share[i] = (answered * choice.weight) / rest;
+          else fixed[i] = choice.weight / all;
+        });
         const marginal: Marginal = { id: engine.nextId(), choices: choices.map((choice) => ({ ...choice, weight: 1 })), isDefault: false };
         if (base.dist) marginal.dist = base.dist;
         const terms = compileTerms(site, model.terms, `${where}.terms`, 'oddsRatio');
@@ -534,6 +897,7 @@ class Applier {
           return undefined;
         }
         const summary = [`logistic model for ${event.label}: ${level} ${number}`, ...terms.summary];
+        if (special > 0) summary.push(`special codes beside the model keep ${percent(special / all)} of the records whatever the terms; the model decides among the others`);
         let holder: { intercept: number } = { intercept: level === 'intercept' ? number : logit(number) };
         let last = 0;
         let observe: Compiled['observe'];
@@ -552,8 +916,12 @@ class Applier {
             return (lo + hi) / 2;
           });
           holder = calibration;
+          // The overall figure is a probability among those who answered: records that hold a substantive value (or the event itself).
+          const eventKind = kinds[event.cell]!.kind;
           observe = (value) => {
-            if (calibration.samples && value !== undefined && plan.kindOf(value) === 'value') calibration.samples.push(last);
+            if (!calibration.samples || value === undefined) return;
+            const kind = plan.kindOf(value);
+            if (kind === 'value' || (kind === eventKind && valueKey(value) === eventKey)) calibration.samples.push(last);
           };
         }
         const weights = new Float64Array(choices.length);
@@ -564,7 +932,7 @@ class Applier {
           select: (frame) => {
             last = terms.predictor(frame);
             const p = expit(holder.intercept + last);
-            for (let i = 0; i < weights.length; i++) weights[i] = i === e ? p : (1 - p) * share[i]!;
+            for (let i = 0; i < weights.length; i++) weights[i] = i === e ? answered * p : fixed[i]! + (1 - p) * share[i]!;
             return out;
           },
         };
@@ -590,7 +958,7 @@ class Applier {
             issues.error(`${where}.baseline.${key}`, 'unknown-level', `${plan.model.path} has no level ${JSON.stringify(key)}.`, `Its levels: ${describeLevels(plan)}.`);
             return undefined;
           }
-          if (typeof p !== 'number' || !(p > 0)) {
+          if (typeof p !== 'number' || !(p > 0) || !Number.isFinite(sum + p)) {
             issues.error(`${where}.baseline.${key}`, 'bad-probability', 'Baseline probabilities must be positive.');
             return undefined;
           }
@@ -599,8 +967,17 @@ class Applier {
         }
         if (Math.abs(sum - 1) > 1e-6) issues.warning(`${where}.baseline`, 'probabilities-rescaled', `The baseline probabilities add up to ${Number(sum.toFixed(6))}, not 1; they are rescaled.`);
         for (const level of levels) level.p /= sum;
-        const marginal: Marginal = { id: engine.nextId(), choices: levels.map((level) => ({ cell: level.cell, value: level.value, weight: 1 })), isDefault: false };
-        const weights = new Float64Array(levels.length);
+        // Special codes written beside the model come after the levels, each with its odds against the records that answered.
+        const beside = this.codesBeside(target, entry, entryWhere);
+        if (!beside) return undefined;
+        const answering = levels.length;
+        const marginal: Marginal = {
+          id: engine.nextId(),
+          choices: [...levels.map((level) => ({ cell: level.cell, value: level.value, weight: 1 })), ...beside.map((code) => ({ ...code.choice, weight: 1 }))],
+          isDefault: false,
+        };
+        const weights = new Float64Array(answering + beside.length);
+        const besideNote = beside.length > 0 ? [`special codes beside the model keep ${percent(beside.reduce((total, code) => total + code.share, 0))} of the records whatever the terms; the model decides among the others`] : [];
         const out: Dynamic = { kind: 'dynamic', marginal, weights };
         if (model.type === 'ordinal') {
           const terms = compileTerms(site, model.terms, `${where}.terms`, 'oddsRatio');
@@ -610,13 +987,17 @@ class Applier {
             cumulative += levels[j]!.p;
             thresholds.push(logit(Math.min(Math.max(cumulative, 1e-12), 1 - 1e-12)));
           }
+          // The probabilities of the levels add up to 1 in every record, so the odds of the codes beside them never change.
+          beside.forEach((code, k) => {
+            weights[answering + k] = code.odds;
+          });
           return {
             how: 'model',
-            summary: [`ordinal (proportional odds) model over ${levels.map((l) => l.label).join(' < ')}; reference ${levels.map((l) => percent(l.p)).join(', ')}`, ...terms.summary],
+            summary: [`ordinal (proportional odds) model over ${levels.map((l) => l.label).join(' < ')}; reference ${levels.map((l) => percent(l.p)).join(', ')}`, ...terms.summary, ...besideNote],
             select: (frame) => {
               const lp = terms.predictor(frame);
               let previous = 0;
-              for (let j = 0; j < weights.length; j++) {
+              for (let j = 0; j < answering; j++) {
                 const upTo = j < thresholds.length ? expit(thresholds[j]! - lp) : 1;
                 weights[j] = Math.max(upTo - previous, 0);
                 previous = upTo;
@@ -647,14 +1028,21 @@ class Applier {
           predictors[index] = terms.predictor;
           summary.push(...terms.summary.map((line) => `${levels[index]!.label}: ${line}`));
         }
+        summary.push(...besideNote);
+        const odds = Float64Array.from(beside, (code) => code.odds);
         return {
           how: 'model',
           summary,
           select: (frame) => {
-            for (let j = 0; j < weights.length; j++) {
+            let total = 0;
+            for (let j = 0; j < answering; j++) {
               const predictor = predictors[j];
-              weights[j] = levels[j]!.p * (predictor ? Math.exp(predictor(frame)) : 1);
+              // Beyond 700 the exponential is no longer a number; the level then takes practically every record anyway.
+              const weight = levels[j]!.p * (predictor ? Math.exp(Math.min(predictor(frame), 700)) : 1);
+              weights[j] = weight;
+              total += weight;
             }
+            for (let k = 0; k < odds.length; k++) weights[answering + k] = odds[k]! * total;
             return out;
           },
         };
@@ -669,9 +1057,86 @@ class Applier {
       issues.error(where, 'not-numeric', `${plan.model.path} has no numeric values, so a ${model.type} model does not apply.`, `Its levels: ${describeLevels(plan)}.`);
       return undefined;
     }
+    const beside = entry as Record<string, unknown>;
+    const idle = distributionKeys().filter((key) => key !== 'min' && key !== 'max' && beside[key] !== undefined);
+    if (idle.length > 0) {
+      issues.error(
+        entryWhere,
+        'conflict',
+        `The model gives the distribution of ${target.path}, so "${idle.join('", "')}" beside it would have no effect.`,
+        'Beside a model of a number, "min" and "max" bound its values and "probabilities" gives the share of codes: { "-999": 0.02 }.',
+      );
+      return undefined;
+    }
     const base = this.baseMarginal(target, entry, entryWhere);
     if (!base) return undefined;
+    // The model draws the numbers of the ranges. A number with a share of its own beside the model (0 for "none",
+    // a labelled code) keeps that share of the records whatever the terms say, and counts in an overall mean.
+    // A labelled number that was given no share (0 for "none" beside 1 to 100) lies along the model's distribution like
+    // the numbers of the ranges: in each record it takes the probability that the record's distribution gives it.
+    const listedValues = new Set<string>();
+    const listedCells = new Set<number>();
+    for (const table of [beside.probabilities, beside.weights]) {
+      if (table === undefined || !isObject(table as Json)) continue;
+      for (const key of Object.keys(table as object)) {
+        const found = key === '*' ? undefined : findLevel(plan, key);
+        if (found?.value !== undefined) listedValues.add(valueKey(found.value));
+        else if (found) listedCells.add(found.cell);
+      }
+    }
+    /** The one value of a choice, if it has one (a labelled number, or a number singled out of a range). */
+    const fixedOf = (choice: Marginal['choices'][number]): Json | undefined => {
+      const cell = plan.cells[choice.cell]!;
+      return choice.value !== undefined ? choice.value : cell.type === 'const' ? cell.cell.value : undefined;
+    };
+    const numberOf = (choice: Marginal['choices'][number], fixed: Json): number => {
+      const cell = plan.cells[choice.cell]!;
+      return typeof fixed === 'number' ? fixed : cell.type === 'number' && cell.backing && typeof fixed === 'string' ? cell.backing.decode(fixed) : Number.NaN;
+    };
+    const along = new Uint8Array(base.choices.length);
+    let lying = 0;
+    let ranges = 0;
+    base.choices.forEach((choice, at) => {
+      if (!(choice.weight > 0) || plan.model.cells[choice.cell]!.kind !== 'value') return;
+      const fixed = fixedOf(choice);
+      if (fixed === undefined) {
+        if (plan.cells[choice.cell]!.type !== 'number' || listedCells.has(choice.cell)) return;
+        ranges++;
+      } else if (listedValues.has(valueKey(fixed)) || Number.isNaN(numberOf(choice, fixed))) return;
+      along[at] = 1;
+      lying++;
+    });
+    const shared = ranges > 0 && lying > 1;
+    let drawn = 0;
+    let held = 0;
+    let heldSum = 0;
+    base.choices.forEach((choice, at) => {
+      if (!(choice.weight > 0) || plan.model.cells[choice.cell]!.kind !== 'value') return;
+      const fixed = fixedOf(choice);
+      if (fixed === undefined) {
+        if (plan.cells[choice.cell]!.type === 'number') drawn += choice.weight;
+        return;
+      }
+      const x = numberOf(choice, fixed);
+      if (Number.isNaN(x)) return;
+      if (shared && along[at]) {
+        drawn += choice.weight;
+        return;
+      }
+      held += choice.weight;
+      heldSum += choice.weight * x;
+    });
+    if (!(drawn > 0)) {
+      issues.error(entryWhere, 'conflict', `What is written beside the model decides every value of ${target.path}; nothing is left for the model to draw.`, 'Beside a model, list only the codes that keep a share of their own.');
+      return undefined;
+    }
+    /** The mean that the model's own values need for all the numbers of the variable to have the mean `overall`. */
+    const ownMean = (overall: number): number => (overall * (drawn + held) - heldSum) / drawn;
+    const unreachable = (overall: number): string =>
+      `The numbers that keep a share of their own beside the model give ${target.path} a mean of ${Number((heldSum / (drawn + held)).toPrecision(6))} already, so an overall mean of ${overall} cannot be reached with positive values.`;
+    const heldNote = held > 0 ? [`numbers with a share of their own beside the model keep ${percent(held / (drawn + held))} of the substantive records whatever the terms; an overall mean counts them`] : [];
     const out: Dynamic = { kind: 'dynamic', marginal: base };
+    if (shared) out.along = along;
     let last = 0;
     const observed = (calibration: Calibration): Compiled['observe'] => (value) => {
       if (calibration.samples && value !== undefined && plan.kindOf(value) === 'value') calibration.samples.push(last);
@@ -693,7 +1158,7 @@ class Applier {
       const sd = model.sd;
       const terms = compileTerms(site, model.terms, `${where}.terms`, log ? 'ratio' : 'beta');
       const given = (['intercept', 'baseline', 'mean'] as const).filter((key) => model[key] !== undefined);
-      if (given.length !== 1 || typeof model[given[0]!] !== 'number') {
+      if (given.length !== 1 || typeof model[given[0]!] !== 'number' || !Number.isFinite(model[given[0]!])) {
         issues.error(where, 'bad-model', 'A linear model needs exactly one of "intercept" (value in the reference group) or "mean" (overall mean).');
         return undefined;
       }
@@ -703,21 +1168,31 @@ class Applier {
         issues.error(`${where}.${level}`, 'bad-model', `With a log link, ${level} must be positive.`);
         return undefined;
       }
-      let holder: { intercept: number } = { intercept: log && level !== 'intercept' ? Math.log(number) : number };
+      // An overall mean is the mean of all the numbers of the variable: the model's own values make up what the others leave.
+      const own = level === 'mean' ? ownMean(number) : number;
+      if (log && level === 'mean' && !(own > 0)) {
+        issues.error(`${where}.mean`, 'bad-model', unreachable(number));
+        return undefined;
+      }
+      let holder: { intercept: number } = { intercept: log && level !== 'intercept' ? Math.log(own) : own };
       const result: Compiled = {
         how: 'model',
-        summary: [`linear model${log ? ' of the logarithm' : ''}: ${level === 'mean' ? 'overall mean' : log && level === 'baseline' ? 'median in the reference group' : 'intercept'} ${number}, residual sd ${sd}`, ...terms.summary],
+        summary: [
+          `linear model${log ? ' of the logarithm' : ''}: ${level === 'mean' ? 'overall mean' : log && level === 'baseline' ? 'median in the reference group' : 'intercept'} ${number}, residual sd ${sd}`,
+          ...terms.summary,
+          ...(level === 'mean' ? heldNote : []),
+        ],
         select: (frame) => {
           last = terms.predictor(frame);
-          const mu = holder.intercept + last;
+          const mu = within(holder.intercept + last, -Number.MAX_VALUE, Number.MAX_VALUE);
           out.dist = log ? lognormal(mu, sd) : normal(mu, sd);
           return out;
         },
       };
       if (level === 'mean') {
         const calibration = this.calibration(target.path, `mean ${number}`, number, holder.intercept, (samples) => {
-          if (!log) return number - samples.reduce((a, b) => a + b, 0) / samples.length;
-          return Math.log(number) - (sd * sd) / 2 - Math.log(samples.reduce((a, b) => a + Math.exp(b), 0) / samples.length);
+          if (!log) return own - samples.reduce((a, b) => a + b, 0) / samples.length;
+          return Math.log(own) - (sd * sd) / 2 - logMeanExp(samples);
         });
         holder = calibration;
         result.observe = observed(calibration);
@@ -730,7 +1205,7 @@ class Applier {
       checkKeys(model, ['type', 'baseline', 'intercept', 'mean', 'terms', 'dispersion'], where, issues);
       const terms = compileTerms(site, model.terms, `${where}.terms`, 'rateRatio');
       const given = (['baseline', 'intercept', 'mean'] as const).filter((key) => model[key] !== undefined);
-      if (given.length !== 1 || typeof model[given[0]!] !== 'number') {
+      if (given.length !== 1 || typeof model[given[0]!] !== 'number' || !Number.isFinite(model[given[0]!])) {
         issues.error(where, 'bad-model', 'A count model needs exactly one of "baseline" (mean count in the reference group), "intercept" (its logarithm) or "mean" (overall mean).');
         return undefined;
       }
@@ -740,23 +1215,38 @@ class Applier {
       let size: number | undefined;
       if (model.type === 'negbinomial') {
         if (!positive('dispersion', model.dispersion)) return undefined;
+        if (model.dispersion < MIN_DISPERSION) {
+          issues.error(`${where}.dispersion`, 'bad-model', `dispersion must be at least ${MIN_DISPERSION}: with ${model.dispersion} the variance (mean + mean² / dispersion) is beyond any count.`);
+          return undefined;
+        }
         size = model.dispersion;
       } else if (model.dispersion !== undefined) {
-        issues.warning(`${where}.dispersion`, 'unused', 'dispersion applies to "negbinomial" models; it is ignored here.');
+        // A key that would be ignored is an error, like any key that does not belong to the model.
+        issues.error(`${where}.dispersion`, 'unknown-key', 'A Poisson model has no "dispersion": its variance is its mean.', 'For counts that vary more than that, use "type": "negbinomial".');
+        return undefined;
       }
-      let holder: { intercept: number } = { intercept: level === 'intercept' ? number : Math.log(number) };
+      // An overall mean is the mean of all the numbers of the variable: the model's own values make up what the others leave.
+      const own = level === 'mean' ? ownMean(number) : number;
+      if (level === 'mean' && !(own > 0)) {
+        issues.error(`${where}.mean`, 'bad-model', unreachable(number));
+        return undefined;
+      }
+      let holder: { intercept: number } = { intercept: level === 'intercept' ? number : Math.log(own) };
       const result: Compiled = {
         how: 'model',
-        summary: [`${model.type === 'poisson' ? 'Poisson' : 'negative binomial'} model: ${level === 'mean' ? 'overall mean' : level === 'baseline' ? 'mean in the reference group' : 'log mean'} ${number}${size !== undefined ? `, dispersion ${size}` : ''}`, ...terms.summary],
+        summary: [
+          `${model.type === 'poisson' ? 'Poisson' : 'negative binomial'} model: ${level === 'mean' ? 'overall mean' : level === 'baseline' ? 'mean in the reference group' : 'log mean'} ${number}${size !== undefined ? `, dispersion ${size}` : ''}`,
+          ...terms.summary,
+          ...(level === 'mean' ? heldNote : []),
+        ],
         select: (frame) => {
           last = terms.predictor(frame);
-          const mu = Math.min(Math.exp(holder.intercept + last), 1e12);
-          out.dist = size === undefined ? poisson(mu) : negativeBinomial(size, size / (size + mu));
+          out.dist = countDistribution(countMean(holder.intercept + last), size);
           return out;
         },
       };
       if (level === 'mean') {
-        const calibration = this.calibration(target.path, `mean ${number}`, number, holder.intercept, (samples) => Math.log(number) - Math.log(samples.reduce((a, b) => a + Math.exp(b), 0) / samples.length));
+        const calibration = this.calibration(target.path, `mean ${number}`, number, holder.intercept, (samples) => Math.log(own) - logMeanExp(samples));
         holder = calibration;
         result.observe = observed(calibration);
         result.calibrated = { describe: `mean ${number}`, target: number };
@@ -767,7 +1257,7 @@ class Applier {
     // Survival.
     const survival = model as SurvivalModel;
     checkKeys(survival, ['type', 'shape', 'median', 'scale', 'terms'], where, issues);
-    const shape = survival.shape ?? 1;
+    const shape = survival.shape === undefined ? 1 : survival.shape;
     if (!positive('shape', shape)) return undefined;
     if ((survival.median === undefined) === (survival.scale === undefined)) {
       issues.error(where, 'bad-model', 'A survival model needs either "median" (median time in the reference group) or "scale".');
@@ -776,13 +1266,17 @@ class Applier {
     const given = survival.scale !== undefined ? 'scale' : 'median';
     if (!positive(given, survival[given])) return undefined;
     const scale = survival.scale ?? survival.median! / Math.LN2 ** (1 / shape);
+    if (!(scale > 0 && scale < Infinity)) {
+      issues.error(`${where}.shape`, 'bad-model', `With shape ${shape} and median ${survival.median}, the scale of the Weibull distribution is beyond what a number can hold; give a larger shape.`);
+      return undefined;
+    }
     const terms = compileTerms(site, survival.terms, `${where}.terms`, 'hazardRatio');
     return {
       how: 'model',
       summary: [`time to event: Weibull baseline (shape ${shape}, median ${Number((scale * Math.LN2 ** (1 / shape)).toPrecision(4))} in the reference group), proportional hazards`, ...terms.summary],
       select: (frame) => {
         // Multiplying the hazard by exp(lp) divides the Weibull scale by exp(lp / shape).
-        out.dist = weibull(shape, scale * Math.exp(-terms.predictor(frame) / shape));
+        out.dist = weibull(shape, within(scale * Math.exp(-terms.predictor(frame) / shape), 1e-300, 1e300));
         return out;
       },
     };
@@ -806,14 +1300,27 @@ class Applier {
       return undefined;
     }
     checkKeys(spec, COUNT_KEYS, where, issues);
+    // "when" belongs to a case (a case is compiled without it): here it would be passed over in silence.
+    if ((spec as { when?: unknown }).when !== undefined) {
+      issues.error(`${where}.when`, 'bad-count', '"when" belongs to a case: { "cases": [{ "when": { … }, "mean": 3 }, { "mean": 1 }] }.');
+    }
     if (spec.cases !== undefined) {
       if (!Array.isArray(spec.cases)) {
         issues.error(`${where}.cases`, 'bad-cases', '"cases" is a list.');
         return undefined;
       }
+      // The cases of a count are complete in themselves: a key beside them would be passed over in silence, too.
+      const beside = COUNT_KEYS.filter((key) => key !== 'cases' && key !== 'when' && (spec as Record<string, unknown>)[key] !== undefined);
+      if (beside.length > 0) {
+        issues.error(where, 'bad-count', `Beside "cases", "${beside.join('", "')}" would have no effect on the number of entries.`, 'Put it into the cases: a last case without "when" covers the records that no other case does.');
+      }
       const compiled: Array<{ test: Test | undefined; fn: CountFn }> = [];
       const lines: string[] = [];
       spec.cases.forEach((item, i) => {
+        if (!isObject(item as unknown as Json)) {
+          issues.error(`${where}.cases[${i}]`, 'bad-case', 'A case is an object with "when" and a count, e.g. { "when": { "parity": 0 }, "equals": "parity" }.');
+          return;
+        }
         const { when, ...rest } = item;
         const inner = this.compileCount(array, rest, `${where}.cases[${i}]`, site);
         if (!inner) return;
@@ -849,6 +1356,10 @@ class Applier {
       };
     }
     if (spec.probabilities !== undefined) {
+      if (!isObject(spec.probabilities as unknown as Json)) {
+        issues.error(`${where}.probabilities`, 'bad-count', 'Count probabilities map whole numbers to probabilities: { "0": 0.2, "1": 0.5, "2": 0.3 }.');
+        return undefined;
+      }
       const points: Array<[number, number]> = [];
       for (const [key, p] of Object.entries(spec.probabilities)) {
         const n = Number(key);
@@ -955,7 +1466,7 @@ class Applier {
     for (const pending of this.pendingLatents) {
       const node = pending.record.model.variables.length + pending.index;
       const site: Site = { registry: this.registry, issues: this.issues, scope: pending.record, owner: node, reads: new Set() };
-      const draw = this.compileLatent(pending.spec, pending.where, site);
+      const draw = this.guarded(pending.where, () => this.compileLatent(pending.spec, pending.where, site));
       if (draw) pending.record.latents[pending.index]!.draw = draw;
     }
   }
@@ -969,6 +1480,10 @@ class Applier {
       }
       const compiled: Array<{ test: Test | undefined; draw: (frame: Frame, gen: Gen) => Json | undefined }> = [];
       spec.cases.forEach((item, i) => {
+        if (!isObject(item as unknown as Json)) {
+          issues.error(`${where}.cases[${i}]`, 'bad-case', 'A case is an object with "when" and a specification.');
+          return;
+        }
         const { when, ...rest } = item;
         const draw = this.compileLatent(rest, `${where}.cases[${i}]`, site);
         if (draw) compiled.push({ test: when === undefined ? undefined : compileCondition(site, when, `${where}.cases[${i}].when`), draw });
@@ -995,6 +1510,10 @@ class Applier {
         return undefined;
       }
       const total = choices.reduce((sum, choice) => sum + choice.weight, 0);
+      if (!(total > 0)) {
+        issues.error(where, 'bad-latent', 'The weights of the values are all zero: nothing is left to draw.');
+        return undefined;
+      }
       return (_frame, gen) => {
         let target = gen.rng.next() * total;
         for (const choice of choices) {
@@ -1079,7 +1598,7 @@ class Applier {
       const intercept = log && from.key === 'baseline' ? Math.log(from.value) : from.value;
       const terms = compileTerms(site, model.terms, `${where}.terms`, log ? 'ratio' : 'beta');
       return (frame, gen) => {
-        const mu = intercept + terms.predictor(frame);
+        const mu = within(intercept + terms.predictor(frame), -Number.MAX_VALUE, Number.MAX_VALUE);
         return (log ? lognormal(mu, sd) : normal(mu, sd)).quantile(gen.rng.next());
       };
     }
@@ -1091,18 +1610,22 @@ class Applier {
       let size: number | undefined;
       if (model.type === 'negbinomial') {
         if (!positive('dispersion', model.dispersion)) return undefined;
+        if (model.dispersion < MIN_DISPERSION) {
+          issues.error(`${where}.dispersion`, 'bad-model', `dispersion must be at least ${MIN_DISPERSION}: with ${model.dispersion} the variance (mean + mean² / dispersion) is beyond any count.`);
+          return undefined;
+        }
         size = model.dispersion;
+      } else if (model.dispersion !== undefined) {
+        issues.error(`${where}.dispersion`, 'unknown-key', 'A Poisson model has no "dispersion": its variance is its mean.', 'For counts that vary more than that, use "type": "negbinomial".');
+        return undefined;
       }
       const intercept = from.key === 'baseline' ? Math.log(from.value) : from.value;
       const terms = compileTerms(site, model.terms, `${where}.terms`, 'rateRatio');
-      return (frame, gen) => {
-        const mu = Math.min(Math.exp(intercept + terms.predictor(frame)), 1e12);
-        return (size === undefined ? poisson(mu) : negativeBinomial(size, size / (size + mu))).quantile(gen.rng.next());
-      };
+      return (frame, gen) => countDistribution(countMean(intercept + terms.predictor(frame)), size).quantile(gen.rng.next());
     }
     const survival = model as SurvivalModel;
     checkKeys(survival, ['type', 'shape', 'median', 'scale', 'terms'], where, issues);
-    const shape = survival.shape ?? 1;
+    const shape = survival.shape === undefined ? 1 : survival.shape;
     if (!positive('shape', shape)) return undefined;
     if ((survival.median === undefined) === (survival.scale === undefined)) {
       issues.error(where, 'bad-model', 'A survival model needs either "median" (median time in the reference group) or "scale".');
@@ -1111,9 +1634,13 @@ class Applier {
     const given = survival.scale !== undefined ? 'scale' : 'median';
     if (!positive(given, survival[given])) return undefined;
     const scale = survival.scale ?? survival.median! / Math.LN2 ** (1 / shape);
+    if (!(scale > 0 && scale < Infinity)) {
+      issues.error(`${where}.shape`, 'bad-model', `With shape ${shape} and median ${survival.median}, the scale of the Weibull distribution is beyond what a number can hold; give a larger shape.`);
+      return undefined;
+    }
     const terms = compileTerms(site, survival.terms, `${where}.terms`, 'hazardRatio');
     // Multiplying the hazard by exp(lp) divides the Weibull scale by exp(lp / shape).
-    return (frame, gen) => weibull(shape, scale * Math.exp(-terms.predictor(frame) / shape)).quantile(gen.rng.next());
+    return (frame, gen) => weibull(shape, within(scale * Math.exp(-terms.predictor(frame) / shape), 1e-300, 1e300)).quantile(gen.rng.next());
   }
 
   // -------------------------------------------------------------------------------------------
@@ -1127,7 +1654,7 @@ class Applier {
       issues.error('joint', 'bad-joint', '"joint" is a list of tables.');
       return;
     }
-    spec.joint.forEach((table: JointSpec, t) => {
+    spec.joint.forEach((table: JointSpec, t) => this.guarded(`joint[${t}]`, () => {
       const where = `joint[${t}]`;
       if (!isObject(table as unknown as Json) || !Array.isArray(table.variables) || table.variables.length < 1) {
         issues.error(where, 'bad-joint', 'A joint table needs "variables" and "table" (or "rows").');
@@ -1136,6 +1663,7 @@ class Applier {
       checkKeys(table, ['variables', 'table', 'rows', 'note'], where, issues);
       const targets: Target[] = [];
       for (const path of table.variables) {
+        if (typeof path !== 'string') issues.error(`${where}.variables`, 'bad-joint', '"variables" lists the paths of the variables of the table, as text.');
         const target = typeof path === 'string' ? this.registry.target(path, `${where}.variables`, issues) : undefined;
         if (!target) return;
         if (!target.isVariable || (targets.length > 0 && target.scope !== targets[0]!.scope)) {
@@ -1146,7 +1674,15 @@ class Applier {
           issues.error(`${where}.variables`, 'conflict', `${target.path} is already determined by ${this.taken.get(target.path)}.`);
           return;
         }
+        if (targets.includes(target)) {
+          issues.error(`${where}.variables`, 'bad-joint', `${target.path} is listed twice.`);
+          return;
+        }
         targets.push(target);
+      }
+      if (Array.isArray(table.table) && Array.isArray(table.rows)) {
+        issues.error(where, 'bad-joint', 'Give the rows under "table" (as objects) or under "rows" (as arrays), not under both.');
+        return;
       }
       // Rows as arrays of cells with a weight.
       const rows: Array<{ cells: unknown[]; weight: number }> = [];
@@ -1162,11 +1698,19 @@ class Applier {
             issues.error(here, 'bad-joint', 'A row is an object: one key per variable, and the weight under "p".');
             return;
           }
-          const weightKey = ['p', 'weight', 'n', 'count', 'probability'].find((key) => key in row && !table.variables.includes(key));
+          const weightKeys = ['p', 'weight', 'n', 'count', 'probability'].filter((key) => key in row && !table.variables.includes(key));
+          const weightKey = weightKeys[0];
+          // A key that is neither a variable of the table nor its weight would be a column the table does not have.
+          const extra = Object.keys(row).filter((key) => !table.variables.includes(key) && !weightKeys.includes(key) && key !== 'note');
+          if (extra.length > 0) {
+            const hint = didYouMean(extra[0]!, table.variables) || `A row holds the variables of the table (${table.variables.join(', ')}) and its weight under "p", "weight", "n" or "count".`;
+            issues.error(`${here}.${extra[0]}`, 'unknown-key', `Unknown key "${extra[0]}" in a row of the table.`, hint);
+          }
+          if (weightKeys.length > 1) issues.error(here, 'bad-joint', `The row gives its weight twice ("${weightKeys.join('" and "')}").`, 'Keep one of them.');
           const weight = weightOf(weightKey ? row[weightKey] : undefined, here);
           const missing = table.variables.filter((name) => !(name in row));
           if (missing.length > 0) issues.error(here, 'bad-joint', `The row has no value for ${missing.join(', ')}.`);
-          if (weight === undefined || missing.length > 0) return;
+          if (weight === undefined || missing.length > 0 || extra.length > 0 || weightKeys.length > 1) return;
           rows.push({ cells: table.variables.map((name) => row[name]), weight });
         });
       } else if (Array.isArray(table.rows)) {
@@ -1186,6 +1730,7 @@ class Applier {
       const total = rows.reduce((sum, row) => sum + row.weight, 0);
       if (rows.length === 0 || !(total > 0)) {
         if (rows.length > 0) issues.error(where, 'bad-joint', 'The weights of the rows are all zero.');
+        else if ((table.table ?? table.rows ?? []).length === 0) issues.error(where, 'bad-joint', 'The table has no rows.');
         return;
       }
       // One marginal per variable and row.
@@ -1194,12 +1739,13 @@ class Applier {
       targets.forEach((target, k) => {
         const own = (spec.variables?.[target.path] ?? {}) as Record<string, unknown>;
         const ownDistribution: Record<string, unknown> = {};
-        for (const key of distributionKeys()) if (own[key] !== undefined && key !== 'min' && key !== 'max') ownDistribution[key] = own[key];
+        for (const key of distributionKeys()) if (own[key] !== undefined) ownDistribution[key] = own[key];
         const perRow: Marginal[] = [];
         rows.forEach((row, r) => {
           const cell = row.cells[k];
           const here = `${where}.${Array.isArray(table.table) ? 'table' : 'rows'}[${r}]`;
           let input: MarginalInput;
+          let within: { min?: number | string; max?: number | string } | undefined;
           if (isObject(cell as Json)) {
             const range = cell as { min?: number | string; max?: number | string };
             if (range.min === undefined && range.max === undefined) {
@@ -1207,15 +1753,16 @@ class Applier {
               failed = true;
               return;
             }
+            // Within the range, along the variable's own distribution (whatever its family, its own min and max
+            // included), which the range cuts; evenly when it has none.
             input = { ...(ownDistribution as MarginalInput) };
-            if (range.min !== undefined) input.min = range.min;
-            if (range.max !== undefined) input.max = range.max;
-            // A named family with its own bounds cannot be cut to the range: draw evenly within the range instead.
-            if (['uniform', 'triangular', 'pert', 'beta', 'histogram', 'quantiles'].includes(String(input.dist))) input = { min: input.min!, max: input.max! };
+            within = {};
+            if (range.min !== undefined) within.min = range.min;
+            if (range.max !== undefined) within.max = range.max;
           } else {
             input = { value: cell as Level };
           }
-          const built = buildMarginal(engine, target.plan, input, here, issues);
+          const built = buildMarginal(engine, target.plan, input, here, issues, within);
           if (!built) {
             failed = true;
             return;
@@ -1252,7 +1799,7 @@ class Applier {
         note.how = 'joint';
         note.summary = [`joint table ${t + 1} with ${table.variables.filter((name) => name !== target.path).join(', ') || 'itself'} (${rows.length} rows)`];
       });
-    });
+    }));
   }
 
   // -------------------------------------------------------------------------------------------
@@ -1267,7 +1814,7 @@ class Applier {
       return;
     }
     const used = new Map<string, number>();
-    spec.correlations.forEach((block: CorrelationSpec, b) => {
+    spec.correlations.forEach((block: CorrelationSpec, b) => this.guarded(`correlations[${b}]`, () => {
       const where = `correlations[${b}]`;
       if (!isObject(block as unknown as Json)) {
         issues.error(where, 'bad-correlations', 'A block is an object with "variables" and "matrix", or "pairs".');
@@ -1282,6 +1829,10 @@ class Applier {
       let names: string[];
       let matrix: number[][];
       if (Array.isArray(block.pairs)) {
+        if (block.variables !== undefined || block.matrix !== undefined) {
+          issues.error(where, 'bad-correlations', 'Give "pairs", or "variables" with "matrix", not both in one block.');
+          return;
+        }
         names = [];
         for (const pair of block.pairs) {
           if (!Array.isArray(pair) || pair.length !== 3 || typeof pair[0] !== 'string' || typeof pair[1] !== 'string' || typeof pair[2] !== 'number') {
@@ -1291,6 +1842,7 @@ class Applier {
           for (const name of [pair[0], pair[1]]) if (!names.includes(name)) names.push(name);
         }
         matrix = names.map((_, i) => names.map((__, j) => (i === j ? 1 : 0)));
+        const given = new Set<number>();
         for (const [a, c, r] of block.pairs) {
           const i = names.indexOf(a);
           const j = names.indexOf(c);
@@ -1298,6 +1850,16 @@ class Applier {
             issues.error(`${where}.pairs`, 'bad-correlations', `A variable cannot be paired with itself (${a}).`);
             return;
           }
+          if (!(r >= -1 && r <= 1)) {
+            issues.error(`${where}.pairs`, 'bad-correlations', `The correlation of ${a} and ${c} must lie between -1 and 1, got ${r}.`);
+            return;
+          }
+          const pairKey = Math.min(i, j) * names.length + Math.max(i, j);
+          if (given.has(pairKey)) {
+            issues.error(`${where}.pairs`, 'bad-correlations', `The correlation of ${a} and ${c} is given twice.`);
+            return;
+          }
+          given.add(pairKey);
           matrix[i]![j] = r;
           matrix[j]![i] = r;
         }
@@ -1323,6 +1885,7 @@ class Applier {
       }
       const targets: Target[] = [];
       for (const name of names) {
+        if (typeof name !== 'string') issues.error(`${where}.variables`, 'bad-correlations', '"variables" lists the paths of the correlated variables, as text.');
         const target = typeof name === 'string' ? this.registry.target(name, `${where}.variables`, issues) : undefined;
         if (!target) return;
         if (!target.isVariable || (targets.length > 0 && target.scope !== targets[0]!.scope)) {
@@ -1331,6 +1894,10 @@ class Applier {
         }
         if (used.has(target.path)) {
           issues.error(`${where}.variables`, 'conflict', `${target.path} is already in correlation block ${used.get(target.path)! + 1}; put all of its correlations in one block.`);
+          return;
+        }
+        if (targets.includes(target)) {
+          issues.error(`${where}.variables`, 'bad-correlations', `${target.path} is listed twice.`);
           return;
         }
         const note = this.notes.get(target.path);
@@ -1369,8 +1936,68 @@ class Applier {
           return `${name} (${matrix[i]![names.indexOf(name)]})`;
         });
         this.note(target.path).correlated = [`${method} correlation with ${others.join(', ') || 'none'}`];
+        this.orderForCopula(target);
       });
-    });
+    }));
+  }
+
+  /**
+   * Let a variable of a correlation block be drawn from the block's number as the correlation
+   * means it (see {@link CopulaView}): its values in ascending order whatever order its entry
+   * lists them in, and its special codes decided apart, by a number of the record's own.
+   * Computed values and the per-record weights of a model for levels are left as they are.
+   */
+  private orderForCopula(target: Target): void {
+    const plan = target.plan;
+    const record = target.scope;
+    const existing = plan.source;
+    if (existing && (existing.derived || existing.sequence || existing.capacity !== undefined)) return;
+    const inner = existing?.select;
+    const engine = this.engine;
+    const views = new Map<Marginal, CopulaView>();
+    const viewOf = (marginal: Marginal): CopulaView => {
+      let view = views.get(marginal);
+      if (!view) {
+        if (views.size > 1024) views.clear();
+        views.set(marginal, (view = copulaView(engine, plan, marginal)));
+      }
+      return view;
+    };
+    // Left to the schema, and its levels are in order already: nothing to do.
+    if (!inner && viewOf(plan.defaultMarginal).substantive === plan.defaultMarginal) return;
+    const source: Source = existing ?? { parents: [] };
+    // Special codes can only come from an entry that lists them: then the record gets a number to decide on them.
+    let decides = -1;
+    if (inner && plan.model.cells.some((cell) => cell.kind !== 'value')) {
+      decides = record.latents.length;
+      record.latents.push({ name: `special codes of ${target.path}`, parents: [], draw: (_frame, gen) => gen.rng.next(), internal: true });
+      source.parents = [...source.parents, record.model.variables.length + decides];
+    }
+    const choose = (marginal: Marginal, frame: Frame): Marginal => {
+      const view = viewOf(marginal);
+      if (!(view.share > 0)) return view.substantive;
+      const own = decides >= 0 ? frame.latents[decides] : undefined;
+      if (!(typeof own === 'number' && own < view.share)) return view.substantive;
+      const at = own / view.share;
+      const upper = view.upper;
+      let k = 0;
+      while (k < upper.length - 1 && at >= upper[k]!) k++;
+      return view.codes[k]!;
+    };
+    const dynamic: Dynamic = { kind: 'dynamic', marginal: plan.defaultMarginal };
+    source.select = (frame, gen) => {
+      const selection: Selection = inner ? inner(frame, gen) : plan.defaultMarginal;
+      if (selection.kind === undefined) return choose(selection, frame);
+      // A model that sets the distribution of the numbers for this record: the same, with that distribution.
+      if (selection.kind !== 'dynamic' || selection.weights) return selection;
+      const chosen = choose(selection.marginal, frame);
+      if (chosen === selection.marginal) return selection;
+      dynamic.marginal = chosen;
+      if (selection.dist) dynamic.dist = selection.dist;
+      else delete dynamic.dist;
+      return dynamic;
+    };
+    plan.source = source;
   }
 
   // -------------------------------------------------------------------------------------------
@@ -1403,9 +2030,24 @@ class Applier {
           const target = this.registry.target(path, where, issues);
           if (!target) continue;
           explicit.add(path);
-          const masker = this.compileMasker(target, typeof entry === 'number' ? { rate: entry } : entry, where);
+          let masker: Masker | undefined;
+          try {
+            masker = this.compileMasker(target, typeof entry === 'number' ? { rate: entry } : entry, where);
+          } catch (error) {
+            // Whatever is written in an entry, the answer is a message at that entry, never a crash.
+            if (error instanceof SchemaSimError) throw error;
+            issues.error(where, 'malformed-entry', `This entry cannot be read (${error instanceof Error ? error.message : String(error)}).`, 'Give a rate, or an object with "rate", "cases" or "model", and optionally "as" or "omit".');
+          }
           if (masker) target.plan.masker = masker;
         }
+      }
+    }
+    const except = new Set<string>();
+    if (missing.except !== undefined) {
+      if (!Array.isArray(missing.except) || missing.except.some((path) => typeof path !== 'string')) {
+        issues.error('missing.except', 'bad-missing', '"except" lists the paths of the variables that the general rate leaves alone: ["age", "sex"].');
+      } else {
+        for (const path of missing.except) if (this.registry.target(path, 'missing.except', issues)) except.add(path);
       }
     }
     if (missing.rate !== undefined) {
@@ -1413,25 +2055,33 @@ class Applier {
         issues.error('missing.rate', 'bad-probability', 'rate is a probability between 0 and 1.');
         return;
       }
-      const except = new Set<string>();
-      for (const path of missing.except ?? []) {
-        if (this.registry.target(path, 'missing.except', issues)) except.add(path);
-      }
       const rate = missing.rate;
       let applied = 0;
+      /** Variables the rate would have reached, had they not been excluded or given an entry of their own. */
+      let setAside = 0;
       for (const target of this.registry.targets.values()) {
-        if (!target.isVariable || explicit.has(target.path) || except.has(target.path) || !this.canBeMissing(target)) continue;
+        if (!target.isVariable || !this.canBeMissing(target)) continue;
         const role = (target.plan.model.role ?? '').toLowerCase();
         const source = target.plan.source;
         // Identifiers and keys are never missing; derived values go missing through their inputs.
         if (role.includes('key') || source?.capacity !== undefined || source?.sequence || source?.derived) continue;
+        if (explicit.has(target.path) || except.has(target.path)) {
+          setAside++;
+          continue;
+        }
         target.plan.masker = { probability: () => rate };
         this.note(target.path).missing = `${percent(rate)} missing completely at random (general rate)`;
         this.note(target.path).missingRate = rate;
         applied++;
       }
       if (applied === 0 && rate > 0) {
-        issues.warning('missing.rate', 'nothing-can-be-missing', 'No variable of this schema can hold a missing value (no missing codes, no null, every property required), so the rate has no effect.');
+        issues.warning(
+          'missing.rate',
+          'nothing-can-be-missing',
+          setAside > 0
+            ? 'Every variable that can hold a missing value is listed under "except" or has an entry of its own under "variables", so the general rate has no effect.'
+            : 'No variable of this schema can hold a missing value (no missing codes, no null, every property required), so the rate has no effect.',
+        );
       }
     }
   }
@@ -1451,6 +2101,14 @@ class Applier {
     // How a missing value is written.
     let as: Masker['as'];
     const variable = target.scope.model.variables[target.owner]!;
+    if (entry.omit !== undefined && typeof entry.omit !== 'boolean') {
+      issues.error(`${where}.omit`, 'bad-missing', '"omit" is true or false.');
+      return undefined;
+    }
+    if (entry.omit === true && entry.as !== undefined) {
+      issues.error(where, 'conflict', '"omit" leaves the property out and "as" writes a code in its place; give one of them, not both.');
+      return undefined;
+    }
     if (entry.omit === true) {
       if (variable.required) {
         issues.error(`${where}.omit`, 'required-property', `${target.path} is required by the schema, so it cannot be left out.`);
@@ -1468,11 +2126,16 @@ class Applier {
           issues.error(`${where}.as`, 'unknown-level', `${target.path} has no level ${JSON.stringify(level)}.`, `Its levels: ${describeLevels(plan)}.`);
           return undefined;
         }
-        if (typeof weight !== 'number' || !(weight >= 0)) {
+        if (typeof weight !== 'number' || !(weight >= 0) || weight === Infinity) {
           issues.error(`${where}.as`, 'bad-probability', 'Weights are numbers, zero or more.');
           return undefined;
         }
         as.push({ value: found.value, weight });
+      }
+      // With no code to write (an empty list, or weights that are all zero) nothing would ever go missing.
+      if (!as.some((option) => option.weight > 0)) {
+        issues.error(`${where}.as`, 'bad-missing', '"as" names the code to write: one code, a list of codes, or codes with weights of which one at least is above zero.');
+        return undefined;
       }
     } else if (!this.canBeMissing(target)) {
       issues.warning(
@@ -1503,9 +2166,17 @@ class Applier {
         return undefined;
       }
       checkKeys(model, ['baseline', 'intercept', 'terms'], `${where}.model`, issues);
+      if (entry.rate !== undefined && (model.baseline !== undefined || model.intercept !== undefined)) {
+        issues.error(`${where}.rate`, 'conflict', `The model says how often with its "${model.baseline !== undefined ? 'baseline' : 'intercept'}", so "rate" beside it would have no effect.`);
+        return undefined;
+      }
       const baseline = model.baseline ?? entry.rate;
-      if ((baseline === undefined) === (model.intercept === undefined) || (baseline !== undefined && !(baseline > 0 && baseline < 1))) {
-        issues.error(`${where}.model`, 'bad-model', 'A missingness model needs "baseline" (a probability strictly between 0 and 1) or "intercept".');
+      if (
+        (baseline === undefined) === (model.intercept === undefined) ||
+        (baseline !== undefined && !(typeof baseline === 'number' && baseline > 0 && baseline < 1)) ||
+        (model.intercept !== undefined && !(typeof model.intercept === 'number' && Number.isFinite(model.intercept)))
+      ) {
+        issues.error(`${where}.model`, 'bad-model', 'A missingness model needs "baseline" (a probability strictly between 0 and 1) or "intercept" (a number).');
         return undefined;
       }
       const intercept = model.intercept ?? logit(baseline!);
@@ -1514,7 +2185,7 @@ class Applier {
       const own = site.reads.has(variable.name) || site.reads.has(target.path);
       text = `${own ? 'missing not at random' : 'missing at random'}: logistic model, ${baseline !== undefined ? `${percent(baseline)} in the reference group` : `intercept ${intercept}`}; ${terms.summary.join('; ') || 'no terms'}`;
     } else if (entry.cases !== undefined) {
-      if (!Array.isArray(entry.cases)) {
+      if (!Array.isArray(entry.cases) || entry.cases.length === 0) {
         issues.error(`${where}.cases`, 'bad-cases', '"cases" is a list of { "when": …, "rate": … }.');
         return undefined;
       }
@@ -1522,6 +2193,7 @@ class Applier {
       const lines: string[] = [];
       entry.cases.forEach((item, i) => {
         const here = `${where}.cases[${i}]`;
+        if (isObject(item as unknown as Json)) checkKeys(item, ['when', 'rate'], here, issues);
         if (!isObject(item as unknown as Json) || !isProbability(item.rate) || !isObject(item.when as Json)) {
           issues.error(here, 'bad-case', 'A case is { "when": { … }, "rate": probability }.');
           return;
@@ -1597,7 +2269,64 @@ class Applier {
           if (latent) latent.parents = [...new Set([...latent.parents, ...set])];
         }
       }
+      this.breakCircles(record);
     }
+  }
+
+  /**
+   * Variables specified in terms of each other cannot be put in an order. Each such circle is
+   * reported here, as an issue like every other problem of a specification, and the requirement
+   * that closes it is dropped, so that the rest can still be checked. (The engine walks the
+   * requirements in the same order and would stop at the same one.)
+   */
+  private breakCircles(record: RecordPlan): void {
+    const variables = record.model.variables;
+    const count = variables.length;
+    const total = count + record.latents.length;
+    const next: Array<Set<number>> = Array.from({ length: total }, () => new Set<number>());
+    const reaches = (from: number, to: number): boolean => {
+      const seen = new Set<number>([from]);
+      const stack = [from];
+      while (stack.length > 0) {
+        for (const node of next[stack.pop()!]!) {
+          if (node === to) return true;
+          if (!seen.has(node)) {
+            seen.add(node);
+            stack.push(node);
+          }
+        }
+      }
+      return false;
+    };
+    const label = (node: number): string => (node < count ? variables[node]!.path : `latent "${record.latents[node - count]!.name}"`);
+    const where = (node: number): string =>
+      node < count ? `variables.${variables[node]!.path}` : (this.pendingLatents.find((pending) => pending.record === record && pending.index === node - count)?.where ?? '');
+    const settle = (parents: number[], node: number): number[] => {
+      let dropped: Set<number> | undefined;
+      for (const parent of parents) {
+        if (parent === node || parent < 0 || parent >= total) continue;
+        if (!reaches(node, parent)) {
+          next[parent]!.add(node);
+          continue;
+        }
+        this.issues.error(
+          where(node),
+          'circular-dependency',
+          `Circular dependency: ${label(node)} is specified in terms of ${label(parent)}, which (directly or indirectly) depends on ${label(node)}.`,
+          'One of them has to be specified without the other.',
+        );
+        (dropped ??= new Set()).add(parent);
+      }
+      const without = dropped;
+      return without ? parents.filter((parent) => !without.has(parent)) : parents;
+    };
+    for (let v = 0; v < count; v++) {
+      const source = record.plans[v]!.source;
+      if (source) source.parents = settle(source.parents, v);
+    }
+    record.latents.forEach((latent, l) => {
+      latent.parents = settle(latent.parents, count + l);
+    });
   }
 }
 

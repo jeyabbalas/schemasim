@@ -4,7 +4,7 @@
 
 Simulate valid tabular datasets from the JSON Schema that describes them, and from whatever summary statistics you have.
 
-**[Try it in the browser](https://jeyabbalas.github.io/schemasim/)** · [Guide](docs/guide.md) · [Specification reference](docs/specification.md) · [Examples](examples)
+**[Try it in the browser](https://jeyabbalas.github.io/schemasim/)** · [Guide](docs/guide.md) · [Specification reference](docs/specification.md) · [API and command line](docs/api.md) · [Examples](examples)
 
 schemasim reads a JSON Schema that describes a table as an array of records: its variables, code lists, ranges, skip patterns, special codes and nested values. It writes records that are valid against that schema, every one of them. If you also tell it what you know about the data (the figures of a Table 1, a few odds ratios, how much is missing and why), the simulated data follow that too.
 
@@ -20,12 +20,23 @@ No real record is involved at any point. schemasim never looks at data: what goe
 
 ## Install
 
-schemasim is not on npm yet. Until it is, install it from GitHub (Node.js 22 or later):
+schemasim is not on npm yet. Until it is, it installs from GitHub and builds itself on the way (Node.js 22 or later):
 
 ```sh
-npm install -g github:jeyabbalas/schemasim     # the command line
-npm install github:jeyabbalas/schemasim        # as a library in a project
+npx github:jeyabbalas/schemasim --help         # run the command line without installing anything
+npm install github:jeyabbalas/schemasim        # into a project: the library, and the command as "npx schemasim"
 ```
+
+For a `schemasim` command that works everywhere, as the examples below assume, clone the repository and link it:
+
+```sh
+git clone https://github.com/jeyabbalas/schemasim.git
+cd schemasim
+npm install        # also builds
+npm link           # puts "schemasim" on your PATH
+```
+
+`npm install -g github:…` does not work for a package that has to be built first: in global mode npm leaves the build tools out.
 
 ## Five minutes on the command line
 
@@ -109,19 +120,21 @@ Chained `cases` over coded variables are the conditional probability tables of a
 
 ```text
 ever_smoked  —  categorical  —  Ever smoked 100 cigarettes
-  specified (model): logistic model for 1 (Yes): prevalence 0.41; oddsRatio 1.5 for sex = "Male"; oddsRatio 0.55 for education = "University degree"
-  simulated: n 2000 · missing 1.3%
-    fitted to 41% with 1 (Yes): simulated 40.2%
-    0 No          59.0% ██████████████
-    1 Yes         39.7% ██████████
-    -999 Refused   1.3% ▏                        (missing)
+  specified (model): logistic model for 1 (Yes): prevalence 0.41; oddsRatio 1.5 for sex = "Male"; oddsRatio 0.55 for education = "University degree"; special codes beside the model keep 1% of the records whatever the terms; the model decides among the others
+  simulated: n 2000 · missing 1.0%
+    fitted to 41% with 1 (Yes): simulated 39.7%
+    0 No          59.7% ██████████████
+    1 Yes         39.4% █████████
+    -999 Refused   1.0% ▏                        (missing)
 
 cigarettes_per_day  —  number (cigarettes per day)  —  Cigarettes per day
-  specified (marginal): -888 (Don't know) 3%, -999 (Refused) 1%; lognormal (median 12, mean 16.24, sd 14.82) 96%
-  simulated: n 2000 · not applicable 60.3% · missing 1.2%
-    values: n 770 · mean 15.32 (asked 15.58) · sd 12.27 (asked 12.39) · min 1 · p25 7 · median 12 · p75 20 · max 80
+  specified (marginal): -888 (Don't know) 3%, -999 (Refused) 1%; lognormal (median 12, mean 16.24, sd 14.82) (chosen because the upper quartile lies further from the median than the lower) 96%
+  simulated: n 2000 · not applicable 60.7% · missing 1.2%
+    values: n 763 · mean 15.3 (asked 15.58) · sd 12.27 (asked 12.39) · min 1 · p25 7 · median 12 · p75 20 · max 80
     -0.5 ▄█▆▄▃▂▂▁▂▁▁▁ ▁ 69.5
-    -666 Not applicable (skipped by desig…  60.3% ██████████████           (n/a)
+    -666 Not applicable (skipped by desig…  60.7% ███████████████          (n/a)
+    -888 Don't know                         0.75% ▏                        (missing)  asked 3.0%, got 1.9% where it applies
+    -999 Refused                            0.45% ▏                        (missing)  asked 1.0%, got 1.1% where it applies
 ```
 
 `--html` writes the same report as a self-contained page with a chart per variable, in which answers, "not applicable" and missing codes are drawn apart. The [demo](https://jeyabbalas.github.io/schemasim/) shows it live.
@@ -133,7 +146,7 @@ cigarettes_per_day  —  number (cigarettes per day)  —  Cigarettes per day
 | JSON | `.json` | as they are | an array of records; the default |
 | NDJSON | `.ndjson` | as they are | one record per line |
 | CSV, TSV | `.csv`, `.tsv` | as JSON text in the cell | UTF-8, RFC 4180 quoting |
-| Excel | `.xlsx` | as JSON text in the cell | one sheet, at most 1,048,576 rows |
+| Excel | `.xlsx` | as JSON text in the cell | one sheet, at most 1,048,575 records |
 | Parquet | `.parquet` | native lists and structs | column types from the schema; the format for large tables |
 
 CSV, TSV, Excel and Parquet have one empty state, so `null` and a property that is left out both become an empty cell there. JSON and NDJSON keep them apart. Parquet files carry a `schemasim` metadata entry that says the data are simulated, with the seed.
@@ -150,9 +163,9 @@ On a laptop (Apple M5 Pro), with every record validated against the schema befor
 
 | Example, each with its specification | Variables | One process | Eight parts |
 |---|---|---|---|
-| [Smoking survey](examples/smoking-survey), to CSV | 10 | 100,000 records/s | |
-| [Cohort follow-up](examples/cohort-followup), to Parquet | 14 (1 nested), 4 rules | 37,000 records/s | 190,000 records/s |
-| [Juniper Ridge](examples/juniper-ridge), to Parquet | 60 (6 nested), 45 rules | 11,000 records/s | 65,000 records/s |
+| [Smoking survey](examples/smoking-survey), to CSV | 10 | 98,000 records/s | |
+| [Cohort follow-up](examples/cohort-followup), to Parquet | 14 (1 nested), 4 rules | 39,000 records/s | 195,000 records/s |
+| [Juniper Ridge](examples/juniper-ridge), to Parquet | 60 (6 nested), 45 rules | 8,300 records/s | 39,000 records/s |
 
 From 100,000 records on, the command line writes Parquet unless you name another format. `--no-validate` skips the proof of validity for a little more speed.
 
@@ -196,7 +209,7 @@ In a page without a build step, import the single-file build that the demo runs 
 </script>
 ```
 
-Other exports: `describe` and `renderDescriptionText` (what `schemasim describe` prints), `specTemplate` (what `schemasim init` writes), `createTableWriter` and `encodeTable` (the output formats on their own), `SchemaSet`, and `SchemaSimError` with a stable `code` and the list of `issues`. Types ship with the package.
+Other exports: `describe` and `renderDescriptionText` (what `schemasim describe` prints), `specTemplate` (what `schemasim init` writes), `createTableWriter` and `encodeTable` (the output formats on their own), `SchemaSet`, and `SchemaSimError` with a stable `code` and the list of `issues`. Types ship with the package, and the [API and command-line reference](docs/api.md) lists every function and option.
 
 ## What the schema needs to look like
 
@@ -221,6 +234,7 @@ Not a use: conclusions about the world. The data contain the associations you sp
 
 - [Guide](docs/guide.md): the ideas, with epidemiological examples. Skip patterns and special codes, conditional distributions, models and calibration, time to event, longitudinal values, missing-data mechanisms.
 - [Specification reference](docs/specification.md): every key, every distribution, every message.
+- [API and command-line reference](docs/api.md): the functions, their options, the report, the output formats, the commands.
 - [Examples](examples): three schemas with worked specifications.
 - [`schemas/spec.schema.json`](schemas/spec.schema.json): the JSON Schema of the specification format. Point your editor at it with `"$schema": "https://jeyabbalas.github.io/schemasim/spec.schema.json"` to get completion and checks as you type.
 

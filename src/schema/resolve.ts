@@ -403,6 +403,9 @@ export class SchemaSet {
   selectRoot(selector?: string): { located: Located; candidate: RootCandidate } {
     const candidates = this.findRoots();
     if (selector !== undefined) {
+      if (typeof selector !== 'string') {
+        throw new SchemaSimError('schema', `"root" must be text (a file name, $id or title of the table schema), not ${JSON.stringify(selector)}.`, { candidates });
+      }
       const doc = this.findDocument(selector);
       if (!doc) {
         throw new SchemaSimError(

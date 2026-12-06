@@ -87,6 +87,8 @@ Three worked examples, each a schema with its specification, are in [`examples/`
 
 `schemasim describe` prints the path of every variable.
 
+A field of a group is named by its path (`residence.setting`), from the record that holds the group or from the top of the record, in conditions, formulas and model terms alike. Lists are not entered from outside: a list has many entries, so its fields have no one value to read.
+
 **Levels** of a coded variable are named by their value or by their label (the `title` in the schema). Keys of a JSON object are always text, so `"1"` names the code `1`, `"true"` names `true` and `"null"` names `null`. Labels are matched without regard to case: `"Former smoker"` and `"former smoker"` are the same. A level that does not exist is an error, and the message lists the levels that do.
 
 **Kinds of value.** schemasim sorts every code of a variable into one of three kinds, because they behave differently:
@@ -105,7 +107,7 @@ The kind comes from the schema's `x-value-kind: "sentinel"` annotation together 
 |---|---|---|
 | `$schema` | text | Address of the JSON Schema of this format, for editors. Ignored. |
 | `description` | text | Free text; shown at the top of the check report. |
-| `records` | whole number | How many records to simulate, unless said when simulating. Default 100. |
+| `records` | whole number | How many records to simulate, unless said when simulating. Default 100, or as near to 100 as the table can be when it cannot have 100 (its `minItems` and `maxItems`, the number of values its identifier can take). A number the table cannot have is an error. |
 | `seed` | number or text | Seed of the random numbers. The same seed, schema and specification give the same data, record for record. Default 1. |
 | `decimals` | 0 to 12 | Decimal places of non-integer numbers that have no better indication. |
 | `root` | text | Which index schema to simulate when the schema set has several: a file name, `$id` or title. |
@@ -122,6 +124,15 @@ An unknown key is an error with a "did you mean" suggestion, so a misspelt key c
 ## `variables`
 
 `variables` maps a variable's path to an object that says how it is simulated. A variable that is not mentioned keeps its default.
+
+**The default** is the schema and nothing else:
+
+- The substantive alternatives a variable has are equally likely. An alternative is a labelled value (a `const`, or a value of an `enum`), a range of numbers, or a text pattern; a range counts as one alternative however wide it is. So a variable that is `0` ("None") or a number from 1 to 100 is `0` in half of the records, until a distribution says otherwise.
+- Within a range, numbers are spread evenly; where the schema leaves a bound open, over a range that suits the unit or the title of the variable (15 to 45 for a body mass index), else over a span of 100. Text follows its `pattern` or `format`, in a shorter spelling where `maxLength` asks for one.
+- Codes for "not applicable" appear where a rule of the schema puts them, and nowhere else. Missing codes and `null` do not appear.
+- Identifiers differ from record to record, the entries of a list are numbered and their time key rises, and an optional property that the schema declares is present.
+
+`schemasim init` writes a specification that states these defaults in full.
 
 An entry holds **one** way of producing the value:
 
@@ -151,6 +162,9 @@ and may add `decimals`, `present`, `unique`, `sequence`, `ascending`, `count`, `
   ```json
   "cigarettes_per_day": { "probabilities": { "-999": 0.02 }, "mean": 14, "sd": 8 }
   ```
+
+- One number of a range can have a probability of its own: `{ "probabilities": { "0": 0.4 }, "dist": "poisson", "mean": 3 }` gives 40% zeros and draws the rest from the distribution without the zero. `min` and `max` bound every number the variable can hold, a numeric code beside the range included.
+- A labelled number that stands beside the range in the schema (`0` = "None" beside 1 to 100) and is not listed lies on the distribution like any other number: it is drawn as often as the distribution says. A number that stands for a category (`99` = "31 or more") gets next to nothing that way, so list it with its share.
 
 **`weights`** is the same with relative numbers, which are rescaled to add up to 1. Levels you do not list get nothing. Use it for counts copied from a table:
 
@@ -187,10 +201,10 @@ Give summary statistics and let schemasim pick the family, or name the family wi
 | `mean` and `sd` | normal |
 | `median` and `iqr` (the two quartiles) | normal when the quartiles lie symmetrically around the median; lognormal when the upper one lies further away |
 | `mode` (with the schema's or your `min` and `max`) | PERT |
-| `mean` alone, for a whole-number variable | Poisson |
+| `mean` alone, for a whole-number variable (not a date) | Poisson |
 | `bins` | histogram |
 | `quantiles` | piecewise-linear through the quantiles |
-| only `min` and/or `max` | evenly spread between them |
+| only `min` and/or `max` | evenly spread between them (for whole numbers, dates and variables with `multipleOf`: every allowed value equally likely) |
 
 Families and their parameters:
 
@@ -198,20 +212,22 @@ Families and their parameters:
 |---|---|
 | `normal` | `mean`, `sd` · `median`, `iqr` |
 | `lognormal` | `mean`, `sd` (of the variable itself) · `median`, `iqr` · `meanlog`, `sdlog` · `median`, `sdlog` |
-| `uniform` | `min`, `max` (default: the schema's range) |
+| `uniform` | `min`, `max` (default: the schema's range); for whole numbers, dates and variables with `multipleOf`, every allowed step from `min` to `max` is equally likely, both ends included |
 | `triangular`, `pert` | `min`, `max`, `mode` |
 | `exponential` | `mean` · `rate` · `median` |
 | `gamma` | `mean`, `sd` · `shape`, `rate` · `shape`, `scale` |
-| `beta` | `alpha`, `beta` · `mean`, `sd`; on `min` to `max` (default 0 to 1) |
+| `beta` | `alpha`, `beta` · `mean`, `sd`; on 0 to 1, or on `min` to `max` when the entry gives both (the schema's range only cuts it) |
 | `weibull` | `shape`, `scale` · `shape`, `median` · `mean`, `sd` |
 | `logistic` | `mean`, `sd` · `mean`, `scale` |
-| `t` | `df`, with `mean` and `scale` (or `sd`) |
+| `t` | `df`, with `mean` and `scale`, or with `sd` (the standard deviation of the variable; needs `df` above 2) |
 | `poisson` | `mean` |
 | `binomial` | `size`, `prob` |
 | `negbinomial` | `mean`, `sd` · `mean`, `size` · `size`, `prob` (variance = mean + mean² / size) |
 | `geometric` | `prob` · `mean` |
-| `histogram` | `bins`: `[{ "min": 0, "max": 5, "weight": 12 }, …]` |
-| `quantiles` | `quantiles`: `{ "0.1": 19.5, "0.5": 26, "0.9": 35 }` (keys may also be percentages) |
+| `histogram` | `bins`: `[{ "min": 0, "max": 5, "weight": 12 }, …]`; `min` and `max` beside it cut the histogram |
+| `quantiles` | `quantiles`: `{ "0.1": 19.5, "0.5": 26, "0.9": 35 }` (keys may also be percentages). The ends are closed at `min` and `max` when these lie outside the outer quantiles (a bound inside them cuts there), else at the schema's range, else a little beyond the outer quantiles |
+
+Parameters that belong to a family (`shape`, `scale`, `rate`, `alpha`, `beta`, `size`, `prob`, `df`) need `dist`; without it they are an error (`incomplete-distribution`). `geometric` counts the failures before the first success, so `prob` 0.25 has mean 3.
 
 Three things hold for every family:
 
@@ -219,7 +235,7 @@ Three things hold for every family:
 2. **Whole-number variables get whole numbers.** A continuous distribution is rounded in a way that keeps its shape.
 3. **Decimals** follow the schema's `multipleOf` when it has one, then the entry's `decimals`, then the top-level `decimals`, then a number of places that suits the range (one for a height in centimetres, none for a weight between 35 and 200). A `multipleOf` with decimals is honoured exactly, but be aware that validators which divide in floating point (Ajv, unless `multipleOfPrecision` is set) reject values such as 171.7 for `"multipleOf": 0.1`.
 
-**Dates** are variables whose values are text with a date pattern or `format: date`. They take the same keys with ISO dates (`"2015-06-30"`) for `mean`, `median`, `min`, `max`, `mode`, `iqr`, bin edges and quantiles; `sd` is in days.
+**Dates** are variables whose values are text with a date pattern or `format: date`. They take the same keys with ISO dates (`"2015-06-30"`) for `mean`, `median`, `min`, `max`, `mode`, `iqr`, bin edges and quantiles; `sd` is in days. Where the schema allows any date, a side the entry leaves open ends at the period dates are drawn from by default (1990 to 2024; 1935 to 2005 for a date of birth), or, when the bound you give lies outside that period, at a period of the same length beyond it. A most likely date outside that period needs `min` and `max`.
 
 ### `cases`: a different distribution for different records
 
@@ -247,7 +263,10 @@ Three things hold for every family:
   }
   ```
 
+- A case takes from the keys beside `cases` what fits what it gives: a case with `median` and `iqr` does not take `mean` and `sd` (only `min`, `max` and the family), and one that names another family, `bins` or `quantiles` takes only `min` and `max`.
+- What stands beside `cases` is the fallback only when it is a specification by itself. An `sd` that the cases complete with their own `mean` is not: the records no case covers then get any value the schema allows, within `min` and `max` and with the special codes listed. Half a distribution that no case completes is an error.
 - With no fallback and no default case, the remaining records get any value the schema allows.
+- A model with `prevalence` or `mean` inside a case is fitted among the records of that case, and a model beside `cases` among the records that no case covers, so each reaches its figure in its own group.
 
 This is a conditional probability table. Chaining a few of them — smoking given sex, lung cancer given smoking — gives a Bayesian network over coded variables, and the same mechanism carries continuous variables.
 
@@ -291,7 +310,14 @@ Special codes never satisfy a range: a weight of `-999` is not "below 50". Dates
 
 Variables are read as numbers: measurements as they are, dates as day numbers, coded levels as their code. Text values compare with text: `status == "active"`.
 
-**A special code is not a number.** If `weight_kg` is `-999` (refused), `weight_kg / …` has no value, and `bmi` is given its own "not applicable" code if it has one, otherwise a missing code. This is the behaviour of a derived variable in a real dataset, and it is why formulas and [missing data](#missing-missing-data) work together: when weight goes missing, body mass index goes missing with it. To test for a code, compare the variable with it directly (`smoking_status == -666`) or use `isMissing(x)` and `isNotApplicable(x)`.
+**A special code is not a number.** If `weight_kg` is `-999` (refused), `weight_kg / …` has no value, and `bmi` has none either. The code it is given follows the reason:
+
+- an input is missing (refused, don't know, `null`): the derived variable takes one of its own missing codes, as body mass index does when the weight was refused;
+- an input did not apply: it takes its "not applicable" code, as pack-years do for someone who never smoked. This also holds when one input did not apply and another is missing.
+
+Only the inputs the formula actually reads for the record count, so `smoker == 1 ? per_day * years / 20 : 0` gives never-smokers 0, whatever their skipped answers hold. A variable that has only one kind of code takes that one for either reason. With no code to take, a rule of the schema that leaves one value only decides (never-smokers have 0 pack-years); otherwise an optional property is left out, and a required one is given a value the schema allows, because the record has to be valid (give such a variable a code in the schema if it can go without a value).
+
+This is the behaviour of a derived variable in a real dataset, and it is why formulas and [missing data](#missing-missing-data) work together: when weight goes missing, body mass index goes missing with it. To test for a code, compare the variable with it directly (`smoking_status == -666`) or use `isMissing(x)` and `isNotApplicable(x)`.
 
 A variable may refer to variables that come later in the schema; the order of drawing follows the dependencies. A circular reference is an error.
 
@@ -336,6 +362,8 @@ A model makes a variable depend on others through effect sizes of the kind paper
 
 Give exactly one effect size per term. A ratio that does not match the model (a `hazardRatio` in a logistic model) is read as the model's own ratio, with a warning. A predictor that is not a number in some record — not applicable, missing — contributes nothing there: the record counts as reference. A predictor can be a [latent variable](#latent-helper-variables).
 
+A term has one of three forms: `variable` with `level` (an indicator), `variable` with optional `per` and `center` (a numeric predictor), or `when` (an indicator of a condition). A key of another form beside it would have no effect and is an error (`bad-term`), as is a `level` that the predictor does not have (`unknown-level`). Effect sizes must be numbers that can be worked with: a coefficient beyond 1e300 in size, a `per` that makes the effect of one unit zero or infinite, or a `beta` whose ratio `exp(beta)` is zero or infinite is an error. Extreme values of a predictor give extreme records, never invalid ones.
+
 **The reference group** is the group for which every term is zero: every indicator off, every numeric predictor at its `center`.
 
 | `type` | The model | Where it starts | Effect sizes |
@@ -351,9 +379,12 @@ Give exactly one effect size per term. A ratio that does not match the model (a 
 
 Details per type:
 
-- **`logistic`**: `event` names the level being modelled; by default the level `1`, `true` or "Yes". The other levels share the remaining probability in the proportions they would have had anyway (given by `probabilities` beside the model, or equal).
+- **`logistic`**: `event` names the level being modelled; by default the level `1`, `true` or "Yes". The other substantive levels share the remaining probability in the proportions they would have had anyway (given by `probabilities` beside the model, or equal). The event may be one number of a range (`"event": 0` for a count): the other numbers then share the rest, along a distribution written beside the model if there is one.
 - **`ordinal`**: a positive term shifts towards the *later* levels of `baseline`; the odds ratio applies to every cut-point alike.
-- **`linear`**: for a variable with special codes, write their probabilities beside the model: `{ "probabilities": { "-999": 0.01 }, "model": { … } }`.
+- **`ordinal` and `multinomial`**: `baseline` names the substantive levels, so beside the model only special codes may be given a probability. `values`, a distribution, or a probability for a substantive level beside it is a `conflict`.
+- **`linear`, the count models and `survival`**: beside the model, `min` and `max` bound the values and `probabilities` gives the share of codes. A distribution beside such a model would have no effect and is a `conflict`, as are `values` or probabilities that leave the model nothing to draw. `dispersion` belongs to `negbinomial` only and must be at least 1e-9 (a very large one gives Poisson counts).
+- **Special codes beside a model.** A special code given a probability beside a model (`{ "probabilities": { "-999": 0.02 }, "model": { … } }`) is held by that share of the records to which the question applies, whatever the terms say. The model decides among the others: `baseline`, `prevalence`, `mean` and the effect sizes describe the records that hold a substantive value (those who answered). This holds for every type of model. Without a probability, no record holds a special code.
+- **A number with a share of its own.** A number listed beside a numeric model (`"probabilities": { "0": 0.4 }`: four in ten drink nothing) keeps that share whatever the terms say. `baseline`, `intercept` and the effect sizes then describe the values the model draws, and `mean` is the mean of all the numbers of the variable, those included. A labelled number beside the range that is given no share (`0` = "None" beside 1 to 100) is a number like those of the range: in each record it takes the probability that the record's own distribution gives it, so heavier drinkers have fewer zeros. A number that stands for a category (`99` = "31 or more") gets next to nothing that way: give it a share.
 - **`survival`**: the model gives the time to the event. A dataset rarely holds that time itself; it holds the follow-up time and whether the event happened. So make the event time a [latent variable](#latent-helper-variables) with the model, and derive what the schema holds from it:
 
   ```json
@@ -374,7 +405,7 @@ Details per type:
 
   A Cox model fitted to the simulated data finds the hazard ratios again. A second latent event time, with `min()` over both, gives competing risks.
 
-**Asking for the overall figure.** Papers report a prevalence and odds ratios, not an intercept. With `prevalence` (logistic) or `mean` (linear and count models), schemasim finds the intercept for you: it simulates a pilot sample (4,000 records by default), collects the linear predictors of the records to which the question applies, and solves for the intercept that gives the overall figure. The odds ratios stay exactly as given. Models that depend on one another are fitted in the order in which they are drawn. The check report shows the figure you asked for next to the one that came out.
+**Asking for the overall figure.** Papers report a prevalence and odds ratios, not an intercept. With `prevalence` (logistic) or `mean` (linear and count models), schemasim finds the intercept for you: it simulates a pilot sample (4,000 records by default), collects the linear predictors of the records that hold a substantive value, and solves for the intercept that gives the overall figure. The figure is therefore a prevalence, or a mean, among those records: special codes are not part of it, and the check report compares on the same basis. The odds ratios stay exactly as given. Models that depend on one another are fitted in the order in which they are drawn. The check report shows the figure you asked for next to the one that came out. When no intercept can give the figure, a warning (`calibration-skipped`) says so and the figure is used as the reference-group value.
 
 ### Lists, identifiers and optional properties
 
@@ -389,6 +420,8 @@ Details per type:
 | `"count": { "formula": "max(0, floor(followup_years))" }` | computed |
 | `"count": { "cases": [{ "when": { … }, "dist": "poisson", "mean": 3 }, { "mean": 1 }] }` | by group |
 
+The cases of a count are complete in themselves: give the count of the remaining records in a last case without `when`. A key beside `cases`, or `when` outside a case, is an error (`bad-count`).
+
 By default a list gets a few entries: every allowed length from the minimum up to five more, equally likely.
 
 **`include`**, for a list of distinct codes ("tick all that apply"), gives the probability that each code is ticked, independently:
@@ -397,13 +430,23 @@ By default a list gets a few entries: every allowed length from the minimum up t
 "symptoms": { "include": { "Cough": 0.4, "Fever": 0.25, "Fatigue": 0.6 } }
 ```
 
-**`ascending`** makes the values rise from one entry to the next: `"visits[].visit_date": { "ascending": true }`. The values are drawn as specified and then sorted along the list; entries holding a special code keep their place. A field with `x-role: "time key"` rises by default; `false` switches that off.
+**`ascending`** makes the values rise from one entry to the next: `"visits[].visit_date": { "ascending": true }`. The values are drawn as specified and then put in order along the list; entries keep their place and their number, and an entry holding a special code keeps it.
 
-**`sequence`** numbers the entries 1, 2, 3 … (or first, second … allowed value). This is the default for a field of a list entry with `x-role: "entity key"` or `"primary key"`.
+- Whatever an entry works out from a rising field (a formula, a model, cases, a rule of the schema) follows the value the entry ends up with: the year of a visit is the year of its date, and a model on the age at a visit keeps its slope.
+- Several fields of a list may rise, each decided for itself. A field with `x-role: "time key"` rises by default; `true` on another field leaves that as it is, and `false` on the time key switches off that field only.
+- Values may repeat: two visits can fall on the same date where the schema does not forbid it.
+- A rising field that is itself computed keeps its sorted values.
+- A [correlation](#correlations) with a rising field is weakened by the ordering. To tie a field to a rising one, give it a model or a formula.
+
+**`sequence`** numbers the entries of a list 1, 2, 3 … (or first, second … allowed value) through a field of the entries: `"visits[].visit_number": { "sequence": true }`. This is the default for a field of a list entry with `x-role: "entity key"` or `"primary key"`. On the values of a list of plain values, on a field of a group inside an entry, and anywhere inside a lookup it is an error (`not-in-a-list`).
+
+On a variable that is in no list, `sequence` numbers the records: the first record of the dataset holds 1, the second 2, and so on, whatever the seed, also when a run starts further on (`--start`) or is written in parts (`--parts`). The variable needs a range of numbers that holds 1 (otherwise `not-enumerable`; for identifiers of another form use `unique`). The table can then have no more records than the range has numbers from 1 upwards: asking for more is an error, as for `unique`.
 
 **`unique`** gives every record a different value. It is the default for a variable of the table with `x-role: "primary key"` (and for an `"entity key"` when the table has no time key). The values come in a scrambled order, not 1, 2, 3. Asking for more records than there are distinct values is an error.
 
-**`present`** is the probability that an optional property is present: `"middle_initial": { "present": 0.6 }`. A property the schema requires is always present.
+Both need values that can be counted through: a pattern, a range of whole numbers, or a list of codes (taken in the order of the schema). Anything else is an error (`not-enumerable`).
+
+**`present`** is the probability that an optional property is present: `"middle_initial": { "present": 0.6 }`. A property the schema requires is always present. By default an optional property that the schema declares is present, unless a rule leaves it out or `maxProperties` leaves no room; then as many are given as the limit allows, and which ones are left out differs from record to record.
 
 **Longitudinal values.** To make repeated measurements hang together within a person, give the person a latent variable and let every entry depend on it:
 
@@ -444,7 +487,8 @@ When you have a cross-tabulation, give it as it is.
 
 - The weight of a row goes under `p` (or `weight`, `n`, `count`); weights are rescaled, so counts from a table work as they are.
 - `"rows": [["Male", "Never", 0.20], …]` is the same in compact form: one value per variable, then the weight.
-- A cell can be a range of a numeric variable: `{ "age": { "min": 50, "max": 59 }, "sex": "Male", "n": 412 }`. Values are then drawn within the range, along the variable's own distribution if `variables` gives it one, evenly otherwise.
+- A cell can be a range of a numeric variable: `{ "age": { "min": 50, "max": 59 }, "sex": "Male", "n": 412 }`. Values are then drawn within the range, along the variable's own distribution if `variables` gives it one (whatever its family; its own `min` and `max` still hold), evenly otherwise. A range outside the variable's own `min` and `max` is an error (`bad-range`).
+- A row holds the variables of the table, one weight, and optionally a `note`. A table lists each variable once, has at least one row, and gives its rows under `table` or under `rows`, not both.
 - The variables of a table must belong to the same record (all at the top level, or all fields of the same list entry). A variable can be in one table only, and cannot also have `probabilities`, a `formula` or a `model`.
 
 A table over many variables is a full joint distribution. It grows quickly; for more than three or four variables, chains of [`cases`](#cases-a-different-distribution-for-different-records) and [models](#model-regression-models) say the same with far fewer numbers.
@@ -465,7 +509,9 @@ A table over many variables is a full joint distribution. It grows quickly; for 
 Each block ties a set of variables together with a Gaussian copula: the variables keep exactly the marginal distributions you gave them, and their ranks are correlated.
 
 - `method` says what your numbers are: `"spearman"` (the default; what a copula controls), `"kendall"`, or `"pearson"` (taken as the correlation of the underlying normal scores, which equals the Pearson correlation for normal variables).
-- Pairs you do not mention are uncorrelated. Variables of a block must belong to the same record, and a variable can be in one block only.
+- Pairs you do not mention are uncorrelated. Variables of a block must belong to the same record, and a variable can be in one block only. Give each pair once, with a correlation between −1 and 1; a block has `pairs`, or `variables` with `matrix`.
+- The levels of a coded variable are taken in the order of their values, whatever order you list them in.
+- Special codes stay out of it: which records hold one is decided independently, and the correlation holds among the records with a substantive value in both variables. The check report computes it on those.
 - Correlations taken from different sources often cannot all hold together. Such a matrix is replaced by the nearest valid one, with a warning.
 - Correlations work best between numeric variables. For coded variables, and wherever a rule of the schema or a model decides the value, the achieved correlation is weaker than asked; the check report shows asked against simulated for every pair. For a strong, structural dependence, use a [model](#model-regression-models) instead.
 
@@ -510,13 +556,13 @@ Nothing is missing unless you ask. Missing values are produced in a second step:
 | Mechanism | How to say it |
 |---|---|
 | **Missing completely at random (MCAR)**: the same chance for everyone | `"pulse": 0.04`, or `{ "rate": 0.04 }` |
-| **Missing at random (MAR)**: the chance depends on other, observed variables | `cases` (a rate per group; `rate` is the rate otherwise), or `model` (a logistic model with `baseline` and `terms`) on other variables |
+| **Missing at random (MAR)**: the chance depends on other, observed variables | `cases` (a rate per group; `rate` is the rate otherwise), or `model` (a logistic model with `terms`, starting from `baseline`, a probability strictly between 0 and 1, or from `intercept`, its log-odds) on other variables |
 | **Missing not at random (MNAR)**: the chance depends on the value itself | a `model` or `cases` that mentions the variable itself; the true value is used |
 
-- **`missing.rate`** applies one MCAR rate to every variable that can hold a missing value, except identifiers and keys, and except derived variables (which go missing through their inputs). `except` lists further exclusions. Entries under `missing.variables` take precedence.
-- **Which code is written.** By default one of the variable's missing codes, picked at random when it has several; `null` when it has no code but allows `null`; and for an optional property with neither, the property is left out. `as` chooses: one code (`"as": -999`), several, equally likely (`"as": [-999, -888]`), or with weights (`"as": { "-999": 3, "-888": 1 }`). `"omit": true` leaves the property out instead, where the schema does not require it.
+- **`missing.rate`** applies one MCAR rate to every variable that can hold a missing value, except identifiers and keys, and except derived variables (which go missing through their inputs). `except` lists further exclusions, as a list of variable paths. Entries under `missing.variables` take precedence.
+- **Which code is written.** By default one of the variable's missing codes, picked at random when it has several; `null` when it has no code but allows `null`; and for an optional property with neither, the property is left out. `as` chooses: one code (`"as": -999`), several, equally likely (`"as": [-999, -888]`), or with weights (`"as": { "-999": 3, "-888": 1 }`). `"omit": true` leaves the property out instead, where the schema does not require it. `as` and `"omit": true` exclude each other, and `as` must name at least one code with a weight above zero.
 - **Only substantive values go missing.** A value that is "not applicable" stays so: someone who never smoked has no number of cigarettes to refuse.
-- **Derived variables follow their inputs.** A variable computed by a `formula` is recomputed from the data as reported, so it is missing exactly when an input is.
+- **Derived variables follow their inputs.** A variable computed by a `formula` is recomputed from the data as reported, so it is missing exactly when an input is. It takes one of its missing codes (or `null`, or is left out, as above); a variable that has only a "not applicable" code takes that.
 - **Rules of the schema still hold.** Where a rule requires a substantive value (a list that must not be empty), the value is kept, and the check report counts such cases.
 - A variable that has no missing code, does not allow `null` and is required cannot be missing; asking for it gives a warning. If one of its levels does mean "missing", name it with `as`, or reclassify it under [`kinds`](#kinds-saying-what-a-code-means).
 - An entry may carry a `note` (free text, ignored), like the entries under `variables`.
@@ -539,6 +585,8 @@ Kinds are `value`, `structural` (not applicable) and `missing`. Levels are named
 ## `order`
 
 Variables are drawn in an order that respects the rules of the schema (a gate before what it gates) and the dependencies of the specification (predictors before outcomes). `"order": ["a", "b", "c"]` adds the requirement that each listed variable comes after the previous one. It is rarely needed; the check report prints the order in use.
+
+A rule written from the side of the follow-up question (its condition asks for a "not applicable" code that nothing else produces, or whether an optional answer was given) is read the other way round, so that both groups occur: the question that decides is drawn first. This is never done where it would produce a missing code, and never for a variable the specification says something about.
 
 ## How the schema and the specification combine
 
@@ -571,9 +619,13 @@ A pilot is a sample, so it never matches to the last digit, and the report only 
 | a mean | more than 4 standard errors, and more than a tenth of a standard deviation |
 | the share missing | more than 4 standard errors, and more than 2 percentage points |
 
-Shares are compared among the records to which the specification applied, so a skip pattern that sends half of the records to "not applicable" is not a difference. When a remark does appear, it nearly always means that a rule of the schema, a truncation at the schema's range, or another part of the specification pulls the variable away from what its own entry says. A larger pilot (`-n 20000`) narrows the standard errors and shows smaller disagreements.
+Shares are compared among the records to which the specification applied, so a skip pattern that sends half of the records to "not applicable" is not a difference. When a remark does appear, it nearly always means that a rule of the schema, a truncation at the schema's range, or another part of the specification pulls the variable away from what its own entry says. A variable computed by a `formula` that also has a rate under `missing.variables` is the exception by design: a computed value is also missing wherever one of its inputs is, and the remark says so. A larger pilot (`-n 20000`) narrows the standard errors and shows smaller disagreements.
 
 The report also gives the order in which variables are drawn, the figure each calibrated model was asked for next to the one it reached, asked against simulated correlations, how many records needed a second attempt and for which variable, and the speed, from which it estimates the time a full run will take (`--plan <records>`).
+
+The summary counts as specified the variables the specification mentions: an entry under `variables`, a joint table, a correlation, or a rate under `missing`. An identifier or an entry number that nobody mentioned is shown as what it is by its role.
+
+**Can the run be made at all?** The check answers that too. The run that counts is the one given with `--plan`, else the `records` of the specification, else the default. If the table cannot have that many records (an identifier with fewer values, `maxItems`, `minItems`, or rows that must all differ and run out), that is an error of the report, in the words `schemasim simulate` would stop with, and no time is estimated. The pilot is then as large as the table can be, so the rest of the report is still there. Whether rows that must differ run out is found by drawing them, up to 100,000 records.
 
 ## Messages
 
@@ -584,10 +636,12 @@ Errors — the specification cannot be used until they are fixed:
 | Code | Meaning |
 |---|---|
 | `unknown-key` | a key that does not exist; the hint suggests the nearest one |
+| `malformed-entry` | an entry that cannot be read at all, or a key that holds a value of the wrong kind (`"sequence": "yes"`) |
+| `bad-spec`, `bad-root`, `bad-seed` | the specification is not a JSON object; `root` is not text; `seed` is neither a number nor text |
 | `unknown-variable` | no variable with that path; the hint suggests the nearest |
 | `unknown-level` | no such level; the hint lists the levels |
-| `self-reference`, `circular-dependency` | a variable depends on itself, directly or through others |
-| `conflict` | two things that exclude each other: `formula` with `model`, `probabilities` or a distribution beside a `formula` or `value`, a variable in two joint tables or correlation blocks |
+| `self-reference`, `circular-dependency` | a variable depends on itself, directly or through others; a circle is reported at each entry that closes it, together with the other mistakes |
+| `conflict` | two things that exclude each other: `formula` with `model`; `probabilities` or a distribution beside a `formula` or `value`; a distribution or `values` beside a numeric model; anything but special codes beside an ordinal or multinomial model; `as` with `omit`; `rate` beside a missingness model that has its own baseline; `unique` or `sequence` on a variable of a joint table; a variable in two joint tables or correlation blocks |
 | `bad-probability`, `probabilities-exceed-one`, `duplicate-level`, `nothing-to-draw` | probabilities that are not probabilities |
 | `incomplete-distribution`, `unknown-distribution`, `bad-distribution`, `bad-number`, `bad-date`, `bad-range`, `bad-iqr`, `bad-bin`, `bad-quantile` | a distribution that cannot be built |
 | `distribution-outside-schema` | none of the distribution lies on values the schema allows |
@@ -598,7 +652,9 @@ Errors — the specification cannot be used until they are fixed:
 | `bad-cases`, `bad-case`, `bad-condition`, `bad-levels`, `empty-test` | malformed cases or conditions |
 | `bad-joint`, `bad-correlations`, `bad-latent`, `name-clash`, `bad-missing`, `bad-kinds`, `bad-kind`, `bad-order` | malformed sections |
 | `not-a-list`, `not-in-a-list`, `not-a-property`, `not-enumerable`, `required-property`, `bad-count`, `bad-include`, `bad-ascending`, `bad-decimals`, `bad-records` | an option used where it does not apply |
-| `generation` | no valid record could be produced at all |
+| `generation` | no valid record could be produced at all, or a table whose rows must all differ ran out of rows before the planned number |
+| `usage` | the table cannot have the number of records planned or asked for by `records`; simulating stops with the same message |
+| `schema`, `spec` | the schema could not be read, or something in the specification went wrong that no other message covers; `check` reports here what simulating would throw |
 
 Warnings — the specification works, but look:
 
@@ -606,13 +662,13 @@ Warnings — the specification works, but look:
 |---|---|
 | `distribution-mostly-outside-schema` | less than half of a distribution lies on allowed values |
 | `probabilities-rescaled` | probabilities did not add up to 1 and were rescaled |
-| `unknown-level` (in a condition) | a condition compares with a level the variable does not have, so it never holds |
+| `unknown-level` (in a condition) | a condition compares with a level the variable does not have, so it never holds (in a term of a model it is an error) |
 | `unreachable-case` | a case after one that always applies |
 | `effect-scale` | an effect size named for another kind of model |
 | `correlations-inconsistent` | a correlation matrix that cannot hold was replaced by the nearest valid one |
 | `correlation-ignored` | a correlation for a variable that is computed or fixed |
 | `cannot-be-missing`, `nothing-can-be-missing`, `required-property` | missingness or absence asked where the schema cannot express it |
-| `calibration-skipped` | too few records to fit a model to an overall figure |
+| `calibration-skipped` | too few records to fit a model to an overall figure, or no intercept gives it |
 | `retries` | many records needed more than one attempt |
 | `formula-out-of-range` | a formula often gives values the schema does not allow |
 | `schema` | something about the schema itself that you should know |

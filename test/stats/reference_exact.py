@@ -1,6 +1,7 @@
 """Regenerates reference-exact.json: reference values computed in high-precision decimal
 arithmetic from defining series and closed forms, independent of any floating-point
 library. Run with:  python3 -I reference_exact.py > reference-exact.json
+It takes about two minutes, most of it on the series for parameters of 1e8 and more.
 Nothing here is needed to run the tests; it documents where the numbers come from."""
 
 import json
@@ -29,7 +30,28 @@ def bernoulli(n_max):
 
 
 BERNOULLI = bernoulli(60)
-LN_SQRT_2PI = (Decimal(2) * Decimal("3.14159265358979323846264338327950288419716939937510582097494459230781640628620899862803482534211706798214808651")).ln() / 2
+_PI = {}
+
+
+def pi():
+    """pi to the current precision, by the series in the decimal module's documentation."""
+    prec = getcontext().prec
+    if prec not in _PI:
+        getcontext().prec = prec + 5
+        lasts, t, total, n, na, d, da = 0, Decimal(3), 3, 1, 0, 0, 24
+        while total != lasts:
+            lasts = total
+            n, na = n + na, na + 8
+            d, da = d + da, da + 32
+            t = (t * n) / d
+            total += t
+        getcontext().prec = prec
+        _PI[prec] = +total
+    return _PI[prec]
+
+
+def ln_sqrt_2pi():
+    return (2 * pi()).ln() / 2
 
 
 def lgamma(x):
@@ -39,7 +61,7 @@ def lgamma(x):
     for i in range(shift):
         log_product += (x + i).ln()
     z = x + shift
-    total = (z - Decimal("0.5")) * z.ln() - z + LN_SQRT_2PI
+    total = (z - Decimal("0.5")) * z.ln() - z + ln_sqrt_2pi()
     for k in range(1, 30):
         b = BERNOULLI[2 * k]
         total += Decimal(b.numerator) / Decimal(b.denominator) / (2 * k * (2 * k - 1)) / z ** (2 * k - 1)
@@ -55,13 +77,28 @@ def gamma_p(a, x):
         n += 1
         term *= x / (a + n)
         total += term
-        if term < total * Decimal(10) ** -85 and x < a + n:
+        if term < total * Decimal(10) ** (5 - getcontext().prec) and x < a + n:
             break
     return (a * x.ln() - x - lgamma(a + 1)).exp() * total
 
 
+def gamma_tails(a, x):
+    """(P, Q) of the incomplete gamma function. Q is what is left of 1 after subtracting the
+    series for P, so an upper tail too small for the usual precision is recomputed with more."""
+    old = getcontext().prec
+    try:
+        p = gamma_p(D(a), D(x))
+        if 1 - p < Decimal("1e-60"):
+            getcontext().prec = 460
+            p = gamma_p(D(a), D(x))
+        return p, 1 - p
+    finally:
+        getcontext().prec = old
+
+
 def beta_series(a, b, x):
-    """I_x(a, b) for x <= 1/2 by the hypergeometric series (all terms positive)."""
+    """I_x(a, b) by the hypergeometric series: all terms positive, quick for x <= 1/2 and
+    convergent for every x < 1."""
     term = Decimal(1)
     total = Decimal(1)
     n = 0
@@ -69,7 +106,7 @@ def beta_series(a, b, x):
         term *= x * (a + b + n) / (a + 1 + n)
         total += term
         n += 1
-        if term < total * Decimal(10) ** -85 and x * (a + b + n) < (a + 1 + n):
+        if term < total * Decimal(10) ** (5 - getcontext().prec) and x * (a + b + n) < (a + 1 + n):
             break
     log_pre = a * x.ln() + b * (1 - x).ln() - a.ln() - (lgamma(a) + lgamma(b) - lgamma(a + b))
     return log_pre.exp() * total
@@ -82,6 +119,15 @@ def beta_inc(a, b, x):
         return lower, 1 - lower
     upper = beta_series(b, a, 1 - x)
     return 1 - upper, upper
+
+
+def beta_tails(a, b, x):
+    """(I_x(a, b), 1 - I_x(a, b)) with each tail from its own series, so that neither is a
+    difference; that the two add up to 1 checks the pair."""
+    lower = beta_series(D(a), D(b), D(x))
+    upper = beta_series(D(b), D(a), 1 - D(x))
+    assert abs(lower + upper - 1) < Decimal(10) ** (12 - getcontext().prec), (a, b, x)
+    return lower, upper
 
 
 def t_tails(df, t, prec):
@@ -115,16 +161,8 @@ def normal_tail_and_density(z, prec=1000):
     old = getcontext().prec
     getcontext().prec = prec
     try:
-        # pi by the series in the decimal module's documentation.
-        lasts, t, pi, n, na, d, da = 0, Decimal(3), 3, 1, 0, 0, 24
-        while pi != lasts:
-            lasts = pi
-            n, na = n + na, na + 8
-            d, da = d + da, da + 32
-            t = (t * n) / d
-            pi += t
         zz = D(z)
-        density = (-(zz * zz) / 2).exp() / (2 * pi).sqrt()
+        density = (-(zz * zz) / 2).exp() / (2 * pi()).sqrt()
         term = zz
         total = zz
         k = 0
@@ -167,6 +205,19 @@ for a, x in [(1e5, 9e4), (1e5, 99000.0), (1e5, 100000.0), (1e5, 100500.0), (1e5,
     ga.append(a); gx.append(x); gl.append(f(p)); gu.append(f(q))
 out["gamma"] = {"a": ga, "x": gx, "lower": gl, "upper": gu}
 
+# Large shapes, at x = a + z sqrt(a) from far in one tail to far in the other. The series for P
+# needs tens of sqrt(a) terms here, which is why the library switches to an asymptotic expansion
+# for a >= 1e5; shapes just below that, and x just beyond its reach of a / 10, are included too.
+la, lx, ll, lu = [], [], [], []
+large = [(a, a + z * a ** 0.5) for a in [99999.0, 1e5, 1e6, 1e7, 1e8] for z in [-30.0, -8.0, -2.0, -0.26, 0.0, 0.5, 3.0, 10.0, 33.0]]
+large += [(1e5, 1e5 * r) for r in [0.8999, 0.9001, 1.0999, 1.1001]] + [(1e5, 1e5 + d) for d in [-1.0, -1e-9, 1e-9, 1.0]]
+for a, x in large:
+    p, q = gamma_tails(a, x)
+    if min(p, q) < Decimal("1e-290"):
+        continue
+    la.append(a); lx.append(x); ll.append(f(p)); lu.append(f(q))
+out["gammaLargeShape"] = {"a": la, "x": lx, "lower": ll, "upper": lu}
+
 ba, bb, bx, bl, bu = [], [], [], [], []
 pairs = [(a, b) for a in [0.05, 0.5, 1.0, 2.5, 10.0, 300.0] for b in [0.05, 0.5, 1.0, 3.5, 20.0, 500.0]] + [(800.0, 1200.0)]
 for a, b in pairs:
@@ -178,6 +229,34 @@ for a, b in pairs:
             continue  # the small tail was obtained by subtraction: not trustworthy
         ba.append(a); bb.append(b); bx.append(x); bl.append(f(lower)); bu.append(f(upper))
 out["beta"] = {"a": ba, "b": bb, "x": bx, "lower": bl, "upper": bu}
+
+# Large parameters, from 33 standard deviations below the mean to 33 above: the region the
+# library gives to an asymptotic expansion once both parameters reach 1e4 (pairs just below
+# that are included). The points are the mean plus a multiple of 2^-40.
+#   betaLargeExact: a + b is a power of two, so the points are exact, (a + b) x is formed
+#       without rounding and the library's result can be held to rounding error;
+#   betaLargeRounded: decimal parameters, where that product is rounded and the result is
+#       only as good as the function is well-conditioned.
+def beta_near_mean(pairs):
+    cols = {"a": [], "b": [], "x": [], "lower": [], "upper": []}
+    for a, b in pairs:
+        mean = a / (a + b)
+        sd = (mean * (1 - mean) / (a + b + 1)) ** 0.5
+        for z in [-33.0, -10.0, -3.0, -1.0, -0.3, -0.01, 0.0, 0.01, 0.3, 1.0, 3.0, 10.0, 33.0]:
+            x = mean + round(z * sd * 2.0**40) / 2.0**40
+            lower, upper = beta_tails(a, b, x)
+            if min(lower, upper) < Decimal("1e-290"):
+                continue
+            for key, value in zip(cols, (a, b, x, f(lower), f(upper))):
+                cols[key].append(value)
+    return cols
+
+
+K = 1024.0
+out["betaLargeExact"] = beta_near_mean(
+    [(8 * K, 8 * K), (4 * K, 12 * K), (16 * K, 16 * K), (16 * K, 48 * K), (3072 * K, 1024 * K), (2.0**26, 2.0**26), (2.0**25, 3 * 2.0**25), (2.0**30, 2.0**30)]
+)
+out["betaLargeRounded"] = beta_near_mean([(9999.0, 9999.0), (1e4, 1e4), (1e5, 3e5), (1e4, 1e7), (1e8, 3e8)])
 
 td, tx, tc, ts = [], [], [], []
 for df, prec in [(2, 120), (10, 200), (250, 400), (30000, 400), (1000000, 400)]:
@@ -215,7 +294,7 @@ out["binomialMass"] = {"size": bn, "prob": bp, "k": bk, "value": bv}
 ns = [0.5, 1.0, 2.5, 5.0, 11.9, 12.0, 15.0, 100.0, 1e6]
 out["stirlingError"] = {
     "n": ns,
-    "value": [f(lgamma(D(n) + 1) - (D(n) + Decimal("0.5")) * D(n).ln() + D(n) - LN_SQRT_2PI) for n in ns],
+    "value": [f(lgamma(D(n) + 1) - (D(n) + Decimal("0.5")) * D(n).ln() + D(n) - ln_sqrt_2pi()) for n in ns],
 }
 dv = [(1.0, 1.0000001), (5.0, 5.5), (100.0, 99.9), (3.0, 30.0), (1e6, 1000001.0), (0.5, 4.5), (2.0, 0.001), (0.001, 0.001000000001), (7.0, 20.9), (7.0, 21.1)]
 out["deviance"] = {

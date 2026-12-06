@@ -54,6 +54,12 @@ describe.each(EXAMPLES)('example $id', ({ schemas: schemaPath, spec: specPath })
     expect(report.ok).toBe(true);
   });
 
+  it('still raises no remark when the pilot is ten times larger and small differences show', async () => {
+    const report = check({ schemas: await loaded, spec, records: 15_000 });
+    expect(report.variables.flatMap((variable) => variable.flags.filter((flag) => flag.severity !== 'info').map((flag) => `${variable.path}: ${flag.message}`))).toEqual([]);
+    expect(report.generation?.deadEnds.map(([path]) => path).filter((path) => path !== 'ancestry_groups')).toEqual([]);
+  });
+
   it('simulates records that an independent validator accepts', async () => {
     const schemas = await loaded;
     const errorsOf = recordValidator(schemas);
@@ -286,6 +292,165 @@ describe('the cohort follow-up says what its specification claims', async () => 
     expect(smoking).toBeLessThan(0.12);
     expect(others).toBeGreaterThan(0.033);
     expect(others).toBeLessThan(0.047);
+  });
+});
+
+describe('the Juniper Ridge follow-up is built the way it arises', async () => {
+  const schemas = await loadSchemas(join(ROOT, EXAMPLES[2].schemas));
+  const records = createSimulator({ schemas, spec: read(EXAMPLES[2].spec) as SimulationSpec, seed: 23 }).records(20_000);
+  const num = (record: JsonObject, key: string): number => record[key] as number;
+  const START = day('2013-01-01');
+  const END = day('2023-12-31');
+  const isDate = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+
+  it('makes follow-up time, diagnosis date and vital status agree in every record', () => {
+    let dated = 0;
+    for (const record of records) {
+      const years = num(record, 'followup_years');
+      expect(years).toBeGreaterThanOrEqual(0);
+      expect(years).toBeLessThanOrEqual(11);
+      if (record.cancer_diagnosis === 1) {
+        if (isDate(record.cancer_diagnosis_date)) {
+          // followup_years is (diagnosis date - 2013-01-01) / 365.25, to one decimal place.
+          expect(Math.abs((day(record.cancer_diagnosis_date) - START) / 365.25 - years)).toBeLessThanOrEqual(0.052);
+          expect(day(record.cancer_diagnosis_date)).toBeLessThanOrEqual(END);
+          dated++;
+        } else {
+          expect(record.cancer_diagnosis_date).toBe('UNKNOWN');
+        }
+      } else {
+        expect(record.cancer_diagnosis_date).toBe('NOT_APPLICABLE');
+        // Neither diagnosed nor dead: followed to the end of 2023.
+        if (record.vital_status === 1) expect(years).toBe(11);
+      }
+      expect(record.cause_of_death === -666).toBe(record.vital_status === 1);
+    }
+    expect(dated).toBeGreaterThan(1000);
+  });
+
+  it('has plausible numbers of diagnoses and deaths, and deaths that follow the diagnoses', () => {
+    const diagnosed = records.filter((record) => record.cancer_diagnosis === 1);
+    const others = records.filter((record) => record.cancer_diagnosis === 0);
+    expect(diagnosed.length / records.length).toBeGreaterThan(0.05);
+    expect(diagnosed.length / records.length).toBeLessThan(0.12);
+    const died = (group: JsonObject[]): number => share(group, (record) => record.vital_status === 2);
+    expect(died(records)).toBeGreaterThan(0.08);
+    expect(died(records)).toBeLessThan(0.22);
+    // A diagnosis shortens life, a late stage most of all.
+    expect(died(diagnosed)).toBeGreaterThan(died(others) * 1.5);
+    expect(died(diagnosed.filter((record) => record.cancer_stage === 4))).toBeGreaterThan(died(diagnosed.filter((record) => record.cancer_stage === 1)) + 0.25);
+    // Death from cancer is recorded for the diagnosed only, and is their leading cause.
+    for (const record of others) expect(record.cause_of_death).not.toBe(1);
+    const deadDiagnosed = diagnosed.filter((record) => record.vital_status === 2);
+    expect(share(deadDiagnosed, (record) => record.cause_of_death === 1)).toBeGreaterThan(0.5);
+  });
+
+  it('carries the hazard ratios of its latent times into the rates', () => {
+    const rate = (group: JsonObject[]): number => group.filter((record) => record.cancer_diagnosis === 1).length / group.reduce((sum, record) => sum + num(record, 'followup_years'), 0);
+    // Ever-smokers: hazard ratio 1.5.
+    const smoking = rate(records.filter((record) => record.ever_smoked === 1)) / rate(records.filter((record) => record.ever_smoked === 0));
+    expect(smoking).toBeGreaterThan(1.2);
+    expect(smoking).toBeLessThan(1.9);
+    // Age: 1.6 per ten years, so about 2.6 between people some twenty years apart.
+    const age = rate(records.filter((record) => num(record, 'age_at_enrolment') >= 65)) / rate(records.filter((record) => num(record, 'age_at_enrolment') < 50));
+    expect(age).toBeGreaterThan(1.9);
+  });
+
+  it('schedules visits once a year on the participant\'s own date, and none after death', () => {
+    let withVisits = 0;
+    for (const record of records) {
+      const visits = record.followup_visits as JsonObject[];
+      if (visits.length === 0) continue;
+      withVisits++;
+      const days = visits.map((visit) => day(visit.visit_date));
+      expect(days[0]!).toBeGreaterThanOrEqual(START);
+      expect(days[days.length - 1]!).toBeLessThanOrEqual(END);
+      visits.forEach((visit, index) => {
+        expect(visit.visit_number).toBe(index + 1);
+        if (index > 0) {
+          const gap = days[index]! - days[index - 1]!;
+          expect(gap).toBeGreaterThanOrEqual(364);
+          expect(gap).toBeLessThanOrEqual(367);
+        }
+      });
+      // Someone who died without a cancer diagnosis stopped being followed at death.
+      if (record.vital_status === 2 && record.cancer_diagnosis === 0) {
+        expect((days[days.length - 1]! - START) / 365.25).toBeLessThanOrEqual(num(record, 'followup_years') + 0.051);
+      }
+    }
+    expect(withVisits / records.length).toBeGreaterThan(0.85);
+  });
+
+  it('reports a new cancer once, at the first visit after the registry\'s date, with the registry\'s site', () => {
+    let reported = 0;
+    for (const record of records) {
+      const visits = record.followup_visits as JsonObject[];
+      const reporting = visits.filter((visit) => visit.new_cancer_diagnosis === 1);
+      if (record.cancer_diagnosis !== 1) {
+        expect(reporting).toHaveLength(0);
+        continue;
+      }
+      expect(reporting.length).toBeLessThanOrEqual(1);
+      for (const visit of visits) {
+        if (visit.new_cancer_diagnosis === 1) {
+          expect([record.cancer_site, -888]).toContain(visit.cancer_site);
+          expect(visit.stage).not.toBe(-666);
+          if (typeof visit.stage === 'number' && visit.stage > 0) expect(visit.stage).toBe(record.cancer_stage);
+        } else {
+          expect(visit.cancer_site).toBe(-666);
+          expect(visit.stage).toBe(-666);
+        }
+      }
+      if (!isDate(record.cancer_diagnosis_date)) continue;
+      const diagnosis = day(record.cancer_diagnosis_date);
+      const after = visits.filter((visit) => day(visit.visit_date) >= diagnosis + 1);
+      const before = visits.filter((visit) => day(visit.visit_date) <= diagnosis - 1);
+      for (const visit of before) expect(visit.new_cancer_diagnosis).toBe(0);
+      if (after.length > 0 && reporting.length === 1) {
+        // The reporting visit is the first one after the diagnosis (give or take the day itself).
+        expect(day(reporting[0]!.visit_date)).toBeLessThanOrEqual(day(after[0]!.visit_date));
+        reported++;
+      }
+    }
+    expect(reported).toBeGreaterThan(300);
+  });
+
+  it('keeps a participant\'s weight and self-rated health their own over the years', () => {
+    const changes: number[] = [];
+    const baseline: number[] = [];
+    let same = 0;
+    let pairs = 0;
+    for (const record of records) {
+      const visits = record.followup_visits as JsonObject[];
+      if (num(record, 'weight_kg') > 0) {
+        baseline.push(num(record, 'weight_kg'));
+        for (const visit of visits) if (num(visit, 'weight_kg') > 0) changes.push(num(visit, 'weight_kg') - num(record, 'weight_kg'));
+      }
+      for (let i = 1; i < visits.length; i++) {
+        const a = num(visits[i - 1]!, 'self_rated_health');
+        const b = num(visits[i]!, 'self_rated_health');
+        if (a > 0 && b > 0) {
+          pairs++;
+          if (Math.abs(a - b) <= 1) same++;
+        }
+      }
+    }
+    const sd = (values: number[]): number => {
+      const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+      return Math.sqrt(values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (values.length - 1));
+    };
+    expect(sd(baseline)).toBeGreaterThan(10);
+    expect(sd(changes)).toBeLessThan(3.5);
+    // With independent answers about 67% of consecutive pairs would lie within one step; the shared frailty lifts that to about 81%.
+    expect(same / pairs).toBeGreaterThan(0.77);
+  });
+
+  it('makes poor self-rated health at baseline a predictor of death, through the frailty behind both', () => {
+    const died = (group: JsonObject[]): number => share(group, (record) => record.vital_status === 2);
+    const good = records.filter((record) => record.self_rated_health === 1 || record.self_rated_health === 2);
+    const poor = records.filter((record) => record.self_rated_health === 4 || record.self_rated_health === 5);
+    expect(poor.length).toBeGreaterThan(2000);
+    expect(died(poor)).toBeGreaterThan(died(good) * 1.4);
   });
 });
 
