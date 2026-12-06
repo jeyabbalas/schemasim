@@ -361,11 +361,17 @@ describe.each(discrete)('discrete distribution $label', ({ label, dist }) => {
       expect(Math.abs(dist.cdf(k) + dist.sf(k) - 1)).toBeLessThanOrEqual(4 * EPS);
     }
     expectClose(running, 1, 1e-12, `${label}: total probability`);
+    // Upper tails are summed from so far out (a tail of 1e-300) that nothing is left over, which checks even the
+    // smallest of them to full relative precision: every one up to `top`, and a sample of those beyond it.
+    const far = Math.min(dist.max, dist.isf(1e-300));
+    expect(far - top).toBeLessThan(400000);
+    const stride = Math.max(1, Math.ceil((far - top) / 60));
     let above = 0;
-    for (let k = top; k > dist.min; k--) {
-      above += masses[k - dist.min]!;
-      // The sum stops at `top`, beyond which at most 1e-15 remains.
-      expectClose(dist.sf(k - 1), above, 2e-12, `${label}.sf(${k - 1}) against the sum of probabilities`, 2e-15);
+    for (let k = far; k > dist.min; k--) {
+      above += k <= top ? masses[k - dist.min]! : dist.density(k);
+      if (above > 1e-280 && (k <= top || (far - k) % stride === 0)) {
+        expectClose(dist.sf(k - 1), above, 2e-12, `${label}.sf(${k - 1}) against the sum of probabilities`);
+      }
     }
   });
 
@@ -719,10 +725,11 @@ describe('gamma and beta', () => {
     expectClose(1e6 - dist.isf(1e-9), 1e6 * Math.sqrt(1e-9), 1e-9, 'distance from the maximum');
     // With the maximum at zero the distance from it is the value itself, and nothing is lost.
     const belowZero = beta(1, 2, -1, 0);
-    expectClose(belowZero.isf(1e-30), -1e-15, 1e-14, 'isf(1e-30) on [−1, 0]');
+    // (A tail of 1e-30 is itself only good to |ln 1e-30| rounding units, about 1e-14.)
+    expectClose(belowZero.isf(1e-30), -1e-15, 5e-14, 'isf(1e-30) on [−1, 0]');
     expectClose(belowZero.sf(belowZero.isf(1e-30)), 1e-30, 1e-13, 'sf(isf(1e-30)) on [−1, 0]');
     const aboveZero = beta(2, 1);
-    expectClose(aboveZero.quantile(1e-30), 1e-15, 1e-14, 'quantile(1e-30) on [0, 1]');
+    expectClose(aboveZero.quantile(1e-30), 1e-15, 5e-14, 'quantile(1e-30) on [0, 1]');
   });
 });
 
@@ -730,7 +737,9 @@ describe('Student t', () => {
   it('is the Cauchy distribution for one degree of freedom', () => {
     const dist = studentT(1);
     for (const x of [-250, -3, -0.4, 0, 0.7, 12, 1e6]) {
-      expectClose(dist.cdf(x), 0.5 + Math.atan(x) / Math.PI, 2e-14, `cdf(${x})`);
+      // The angle form of 1/2 + atan(x) / π, which does not cancel in the lower tail.
+      expectClose(dist.cdf(x), Math.atan2(1, -x) / Math.PI, 2e-14, `cdf(${x})`);
+      expectClose(dist.sf(x), Math.atan2(1, x) / Math.PI, 2e-14, `sf(${x})`);
       expectClose(dist.density(x), 1 / (Math.PI * (1 + x * x)), 1e-14, `density(${x})`);
     }
     for (const p of [1e-10, 0.01, 0.2, 0.4]) expectClose(dist.quantile(p), -1 / Math.tan(Math.PI * p), 1e-13, `quantile(${p})`);

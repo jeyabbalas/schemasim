@@ -107,14 +107,48 @@ def t_tails(df, t, prec):
         getcontext().prec = old
 
 
+def normal_tail_and_density(z, prec=1000):
+    """(P(Z > z), density at z) of the standard normal for z > 0, from
+    Phi(z) - 1/2 = phi(z) * sum_k z^(2k+1) / (1 * 3 * ... * (2k+1)).
+    The terms grow as large as exp(z^2 / 2) before they shrink, and the tail is what is left
+    of 1/2 after subtracting their sum, hence the very high working precision."""
+    old = getcontext().prec
+    getcontext().prec = prec
+    try:
+        # pi by the series in the decimal module's documentation.
+        lasts, t, pi, n, na, d, da = 0, Decimal(3), 3, 1, 0, 0, 24
+        while pi != lasts:
+            lasts = pi
+            n, na = n + na, na + 8
+            d, da = d + da, da + 32
+            t = (t * n) / d
+            pi += t
+        zz = D(z)
+        density = (-(zz * zz) / 2).exp() / (2 * pi).sqrt()
+        term = zz
+        total = zz
+        k = 0
+        while term > total * Decimal(10) ** (20 - prec):
+            k += 1
+            term = term * zz * zz / (2 * k + 1)
+            total += term
+        return Decimal("0.5") - density * total, density
+    finally:
+        getcontext().prec = old
+
+
 def f(d):
     return float(d)
 
 
-out = {"generator": "python decimal, 90 digits"}
+out = {"generator": "python decimal, 90 digits (more where a result is a small difference of large terms)"}
 
 xs = [1e-10, 0.001, 0.1, 0.3, 0.5, 0.75, 0.999, 1.0001, 1.3, 1.5, 1.9, 2.0000001, 2.4, 2.6, 3.7, 7.5, 11.99, 12.0, 15.5, 100.0, 1000.5, 1e6, 1e15]
 out["logGamma"] = {"x": xs, "value": [f(lgamma(D(x))) for x in xs]}
+
+zs = [0.3, 0.7, 1.0, 1.96, 2.5, 4.1, 6.0, 8.0, 12.3, 20.7, 30.1, 37.0]
+normal_values = [normal_tail_and_density(z) for z in zs]
+out["normal"] = {"z": zs, "upper": [f(tail) for tail, _ in normal_values], "density": [f(density) for _, density in normal_values]}
 
 ga, gx, gl, gu = [], [], [], []
 for a in [0.001, 0.1, 0.5, 1.0, 2.5, 10.0, 37.3, 100.0, 1000.0]:

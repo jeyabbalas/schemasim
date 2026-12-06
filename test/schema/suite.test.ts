@@ -103,11 +103,19 @@ const totals = { ran: 0, passed: 0, skipped: 0, notApplicable: 0 };
 const skippedFormats = new Set<string>();
 
 describe('JSON Schema Test Suite, dialect 2020-12', () => {
+  /** Every file, case and test the skip-lists could name. */
+  const known = new Set<string>();
+
   for (const file of listFiles()) {
     const suite = JSON.parse(readFileSync(`${TESTS_DIR}${file}`, 'utf8')) as { tests: SuiteCase[] };
     const applicable = suite.tests.filter((testCase) => isCompatible(testCase.compatibility, DIALECT));
     totals.notApplicable += suite.tests.length - applicable.length;
     if (applicable.length === 0) continue;
+    known.add(file);
+    for (const testCase of applicable) {
+      known.add(`${file} :: ${testCase.description}`);
+      for (const test of testCase.tests) known.add(`${file} :: ${testCase.description} :: ${test.description}`);
+    }
 
     it(file, () => {
       const failures: string[] = [];
@@ -163,6 +171,11 @@ describe('JSON Schema Test Suite, dialect 2020-12', () => {
       expect(failures).toEqual([]);
     });
   }
+
+  it('has no stale entries in its skip-lists', () => {
+    const entries = [...Object.keys(SKIPPED_FILES), ...Object.keys(SKIPPED_CASES), ...Object.keys(SKIPPED_TESTS)];
+    expect(entries.filter((entry) => !known.has(entry))).toEqual([]);
+  });
 
   afterAll(() => {
     const formats = skippedFormats.size > 0 ? ` (unsupported formats: ${[...skippedFormats].sort().join(', ')})` : '';

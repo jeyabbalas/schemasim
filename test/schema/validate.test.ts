@@ -269,9 +269,15 @@ describe('keywords', () => {
   });
 
   it('counts what an in-place subschema evaluated if and only if it passed', () => {
-    // A failed `if` evaluated nothing; one that passes counts even without `then` or `else`.
-    const failedIf = compile({ if: { properties: { c: true }, required: ['b'] }, then: false, unevaluatedProperties: false });
+    // A failed `if` evaluated nothing, even if it looked at a property before failing; one that passes counts even
+    // without `then` or `else`.
+    const failedIf = compile({
+      if: { allOf: [{ properties: { c: true } }, { required: ['b'] }] },
+      then: false,
+      unevaluatedProperties: false,
+    });
     expect(failedIf({ c: 1 })).toBe(false);
+    expect(failedIf({ b: 1, c: 1 })).toBe(false);
     expect(failedIf({})).toBe(true);
     expect(compile({ if: { properties: { c: true } }, unevaluatedProperties: false })({ c: 1 })).toBe(true);
     // A branch with `additionalProperties` evaluates every property, but only when it is a branch that passes.

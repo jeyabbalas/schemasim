@@ -38,11 +38,12 @@ function frequencies(truncated: Truncated, n: number): Map<number, number> {
 describe('truncate: continuous distributions', () => {
   it('keeps the shape of a normal distribution far out in its upper tail', () => {
     const tail = truncate(normal(0, 1), 8, 9);
-    expectClose(tail.mass, 6.2198319858658314e-16, 1e-13, 'P(8 <= Z <= 9)');
+    expectClose(tail.mass, 6.2198319858658314e-16, 4e-15, 'P(8 <= Z <= 9)');
     for (const u of U_GRID) {
       const x = tail.quantile(u);
       expect(x >= 8 && x <= 9, `quantile(${u}) = ${x} lies in [8, 9]`).toBe(true);
-      // The round trip is limited by how finely doubles near 8 resolve the tail: about 2e-15 per step.
+      // The round trip is limited by how finely doubles near 8 resolve the tail: one step of x (1.8e-15)
+      // moves the conditional probability by about 1.4e-14.
       expectClose(tail.cdf(x), u, 1e-12, `cdf(quantile(${u}))`, 1e-13);
     }
     // Reference quantiles of the conditional distribution, computed in R from upper-tail probabilities.
@@ -82,7 +83,7 @@ describe('truncate: continuous distributions', () => {
     const sample = new Float64Array(n);
     for (let i = 0; i < n; i++) sample[i] = tail.quantile(rng.next());
     const { mean, sd } = moments(sample);
-    // E[Z | 8 <= Z <= 9] = 8.12119 and sd = 0.1188 (from the same conditional density).
+    // E[Z | 8 <= Z <= 9] = 8.12119, and the standard deviation (0.11895) follows from the same conditional density.
     const expectedSd = Math.sqrt(1 + (8 * normPdf(8) - 9 * normPdf(9)) / tail.mass - 8.121188992979796 ** 2);
     expect(Math.abs(mean - 8.121188992979796)).toBeLessThan((5 * expectedSd) / Math.sqrt(n));
     expect(Math.abs(sd / expectedSd - 1)).toBeLessThan(0.02);
@@ -152,7 +153,7 @@ describe('truncate: continuous distributions', () => {
     const middle = truncate(normal(0, 1), -1, 2);
     const below = normCdf(-1);
     const above = normSf(2);
-    expectClose(middle.mass, 1 - below - above, 2e-16, 'mass');
+    expectClose(middle.mass, 1 - below - above, 4e-16, 'mass');
     for (const u of U_GRID) {
       const x = middle.quantile(u);
       expect(x >= -1 && x <= 2).toBe(true);

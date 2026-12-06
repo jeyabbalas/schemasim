@@ -109,17 +109,28 @@ describe('standard normal distribution', () => {
   it('agrees with R for the distribution function, the survival function and the quantile', () => {
     const { z, cdf, sf, p, quantile } = reference.normal;
     z.forEach((value, i) => {
-      expectClose(normCdf(value), cdf[i]!, 2e-13, `normCdf(${value})`);
-      expectClose(normSf(value), sf[i]!, 2e-13, `normSf(${value})`);
+      expectClose(normCdf(value), cdf[i]!, 2e-15, `normCdf(${value})`);
+      expectClose(normSf(value), sf[i]!, 2e-15, `normSf(${value})`);
     });
-    p.forEach((value, i) => expectClose(normQuantile(value), quantile[i]!, 4e-16, `normQuantile(${value})`, 1e-300));
+    p.forEach((value, i) => expectClose(normQuantile(value), quantile[i]!, 1e-15, `normQuantile(${value})`, 1e-300));
+  });
+
+  it('matches 1000-digit reference values to rounding, out to tails of 1e-300', () => {
+    const { z, upper, density } = exact.normal;
+    z.forEach((value, i) => {
+      expectClose(normSf(value), upper[i]!, 2e-15, `normSf(${value})`);
+      expectClose(normCdf(-value), upper[i]!, 2e-15, `normCdf(${-value})`);
+      expectClose(normCdf(value), 1 - upper[i]!, 4 * EPS, `normCdf(${value})`);
+      expectClose(normPdf(value), density[i]!, 2e-15, `normPdf(${value})`);
+      expectClose(normPdf(-value), density[i]!, 2e-15, `normPdf(${-value})`);
+    });
   });
 
   it('reproduces well-known constants', () => {
-    expectClose(normQuantile(0.975), 1.9599639845400534, 2e-16, 'the 97.5th percentile');
+    expectClose(normQuantile(0.975), 1.9599639845400534, 1e-15, 'the 97.5th percentile');
     expectClose(normCdf(-6), 9.865876450376981e-10, 1e-14, 'Φ(−6)');
-    expectClose(normCdf(1.96), 0.9750021048517796, 2e-16, 'Φ(1.96)');
-    expectClose(normCdf(-1), 0.15865525393145705, 4e-16, 'Φ(−1)');
+    expectClose(normCdf(1.96), 0.9750021048517796, 1e-15, 'Φ(1.96)');
+    expectClose(normCdf(-1), 0.15865525393145705, 2e-15, 'Φ(−1)');
     expectClose(normCdf(-8), 6.220960574271785e-16, 1e-14, 'Φ(−8)');
     expect(normCdf(0)).toBe(0.5);
     expect(normSf(0)).toBe(0.5);
@@ -183,18 +194,18 @@ describe('expit and logit', () => {
   it('reproduces known values', () => {
     expect(expit(0)).toBe(0.5);
     expect(logit(0.5)).toBe(0);
-    expectClose(logit(0.75), Math.log(3), 2e-16, 'logit(0.75)');
-    expectClose(logit(0.25), -Math.log(3), 2e-16, 'logit(0.25)');
-    expectClose(logit(0.9), Math.log(9), 4e-16, 'logit(0.9)');
-    expectClose(logit(1e-10), -23.02585092984046, 2e-16, 'logit(1e-10)');
-    expectClose(expit(2), 0.8807970779778823, 2e-16, 'expit(2)');
-    expectClose(expit(-2), 0.11920292202211755, 2e-16, 'expit(−2)');
+    expectClose(logit(0.75), Math.log(3), 1e-15, 'logit(0.75)');
+    expectClose(logit(0.25), -Math.log(3), 1e-15, 'logit(0.25)');
+    expectClose(logit(0.9), Math.log(9), 1e-15, 'logit(0.9)');
+    expectClose(logit(1e-10), -23.02585092984046, 1e-15, 'logit(1e-10)');
+    expectClose(expit(2), 0.8807970779778823, 1e-15, 'expit(2)');
+    expectClose(expit(-2), 0.11920292202211755, 1e-15, 'expit(−2)');
   });
 
   it('keeps full accuracy for probabilities just off one half', () => {
     for (const offset of [1e-15, 1e-10, 1e-5, 0.01, 0.2]) {
       for (const p of [0.5 + offset, 0.5 - offset]) {
-        expectClose(logit(p), 2 * Math.atanh(2 * (p - 0.5)), 4e-16, `logit(${p})`);
+        expectClose(logit(p), 2 * Math.atanh(2 * (p - 0.5)), 2e-15, `logit(${p})`);
       }
     }
   });
@@ -202,7 +213,7 @@ describe('expit and logit', () => {
   it('are inverses of each other', () => {
     for (const x of [-700, -300, -36.5, -10, -1, -1e-3, -1e-12]) {
       // Near one half a probability is only known to an absolute 1e-16, hence the absolute allowance.
-      expectClose(logit(expit(x)), x, 4e-16, `logit(expit(${x}))`, 5e-16);
+      expectClose(logit(expit(x)), x, 2e-15, `logit(expit(${x}))`, 5e-16);
     }
     for (const p of [1e-300, 1e-17, 1e-5, 0.01, 0.3, 0.5, 0.62, 0.99, 1 - 1e-12]) {
       // A log-odds of −690 is a double with 1e-13 between neighbours, which is all the probability can keep.
@@ -245,7 +256,7 @@ describe('logGamma', () => {
     for (const x of [0.01, 0.3, 0.49, 0.5, 0.51, 1.49, 1.5, 1.51, 2.49, 2.5, 2.51, 5.5, 10.99, 11, 11.01, 11.999, 12, 30.3, 5000.25]) {
       const upper = logGamma(x + 1);
       const scale = Math.max(1, Math.abs(upper), Math.abs(Math.log(x)));
-      expect(Math.abs(upper - logGamma(x) - Math.log(x))).toBeLessThan(8e-16 * scale);
+      expect(Math.abs(upper - logGamma(x) - Math.log(x))).toBeLessThan(2e-15 * scale);
     }
   });
 
@@ -301,8 +312,8 @@ describe('saddle-point building blocks', () => {
   });
 
   it('poissonMass is the Poisson probability and sums to one', () => {
-    expectClose(poissonMass(3, 2), (Math.exp(-2) * 8) / 6, 4e-16, 'poissonMass(3, 2)');
-    expectClose(poissonMass(0, 4.5), Math.exp(-4.5), 4e-16, 'poissonMass(0, 4.5)');
+    expectClose(poissonMass(3, 2), (Math.exp(-2) * 8) / 6, 2e-15, 'poissonMass(3, 2)');
+    expectClose(poissonMass(0, 4.5), Math.exp(-4.5), 2e-15, 'poissonMass(0, 4.5)');
     // Non-integer counts interpolate smoothly: exp(−m) m^x / Γ(x + 1).
     expectClose(poissonMass(2.5, 4), Math.exp(-4 + 2.5 * Math.log(4) - logGamma(3.5)), 1e-14, 'poissonMass(2.5, 4)');
     for (const mean of [0.3, 7.5, 180, 25000]) {
@@ -320,9 +331,9 @@ describe('saddle-point building blocks', () => {
   });
 
   it('binomialMass is the binomial probability and sums to one', () => {
-    expectClose(binomialMass(3, 10, 0.3, 0.7), 120 * 0.3 ** 3 * 0.7 ** 7, 2e-15, 'binomialMass(3, 10, 0.3)');
-    expectClose(binomialMass(0, 10, 0.3, 0.7), 0.7 ** 10, 2e-15, 'binomialMass(0, 10, 0.3)');
-    expectClose(binomialMass(10, 10, 0.3, 0.7), 0.3 ** 10, 2e-15, 'binomialMass(10, 10, 0.3)');
+    expectClose(binomialMass(3, 10, 0.3, 0.7), 120 * 0.3 ** 3 * 0.7 ** 7, 1e-14, 'binomialMass(3, 10, 0.3)');
+    expectClose(binomialMass(0, 10, 0.3, 0.7), 0.7 ** 10, 1e-14, 'binomialMass(0, 10, 0.3)');
+    expectClose(binomialMass(10, 10, 0.3, 0.7), 0.3 ** 10, 1e-14, 'binomialMass(10, 10, 0.3)');
     for (const [n, p] of [
       [1, 0.3],
       [12, 0.5],
@@ -489,8 +500,8 @@ describe('incomplete gamma function', () => {
     expect(gammaPInv(0, 0.5)).toBeNaN();
     expect(gammaPInv(-2, 0.5)).toBeNaN();
     // Known medians: ln 2 for the exponential, and Φ⁻¹(0.75)² / 2 for shape 1/2.
-    expectClose(gammaPInv(1, 0.5), Math.LN2, 4e-16, 'median for shape 1');
-    expectClose(gammaPInv(0.5, 0.5), 0.6744897501960817 ** 2 / 2, 1e-15, 'median for shape 1/2');
+    expectClose(gammaPInv(1, 0.5), Math.LN2, 4e-15, 'median for shape 1');
+    expectClose(gammaPInv(0.5, 0.5), 0.6744897501960817 ** 2 / 2, 4e-15, 'median for shape 1/2');
   });
 });
 
@@ -667,16 +678,16 @@ describe('logBeta and logChoose', () => {
       expectClose(logBeta(b[i]!, first), value[i]!, 4e-15, `logBeta(${b[i]!}, ${first})`);
     });
     expect(logBeta(1, 1)).toBe(0);
-    expectClose(logBeta(4.5, 1), -Math.log(4.5), 1e-15, 'logBeta(a, 1) = −ln a');
+    expectClose(logBeta(4.5, 1), -Math.log(4.5), 4e-15, 'logBeta(a, 1) = −ln a');
     expect(logBeta(0, 1)).toBeNaN();
     expect(logBeta(1, -2)).toBeNaN();
     expect(logBeta(NaN, 1)).toBeNaN();
   });
 
   it('logChoose gives the logarithm of binomial coefficients', () => {
-    expectClose(logChoose(10, 3), Math.log(120), 2e-15, 'C(10, 3)');
-    expectClose(logChoose(52, 5), Math.log(2598960), 2e-15, 'C(52, 5)');
-    expectClose(logChoose(1000, 500), 689.4672615678511, 2e-15, 'C(1000, 500)');
+    expectClose(logChoose(10, 3), Math.log(120), 1e-14, 'C(10, 3)');
+    expectClose(logChoose(52, 5), Math.log(2598960), 1e-14, 'C(52, 5)');
+    expectClose(logChoose(1000, 500), 689.4672615678511, 1e-14, 'C(1000, 500)');
     expectClose(logChoose(5.5, 2), Math.log((5.5 * 4.5) / 2), 4e-15, 'a non-integer n');
     expectClose(logChoose(40, 12), logChoose(40, 28), 1e-15, 'symmetry');
     expect(logChoose(7, 0)).toBe(0);

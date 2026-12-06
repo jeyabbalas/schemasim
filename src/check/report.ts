@@ -41,6 +41,8 @@ export interface LevelReport {
   specified?: number;
   /** The simulated share on that same footing. */
   simulated?: number;
+  /** The specified probability as a share of all observations: what `share` should be near. */
+  expected?: number;
 }
 
 export interface NumericReport extends Summary {
@@ -308,7 +310,8 @@ class Walker {
   }
 }
 
-function typeOf(plan: ValuePlan): VariableType {
+/** What sort of variable the substantive alternatives make it. */
+export function variableTypeOf(plan: ValuePlan): VariableType {
   const kinds = new Set<string>();
   for (const cell of plan.cells) {
     if (cell.cell.kind !== 'value') continue;
@@ -372,7 +375,7 @@ function buildVariable(
   const n = collector?.n ?? 0;
   const report: VariableReport = {
     path,
-    type: typeOf(plan),
+    type: variableTypeOf(plan),
     isVariable,
     required,
     how: note?.how ?? (plan.source?.sequence ? 'sequence' : plan.source?.capacity !== undefined ? 'identifier' : 'schema'),
@@ -427,9 +430,11 @@ function buildVariable(
       if (specified !== undefined) {
         level.specified = specified / specifiedTotal;
         level.simulated = count / covered;
+        level.expected = (level.specified * covered) / n;
       } else if (cell.cell.kind === 'value') {
         level.specified = 0;
         level.simulated = count / covered;
+        level.expected = 0;
       }
     }
     report.levels.push(level);
@@ -500,6 +505,7 @@ function buildVariable(
           if (specified !== undefined && specifiedTotal > 0 && covered > 0) {
             level.specified = specified / specifiedTotal;
             level.simulated = count / covered;
+            level.expected = (level.specified * covered) / n;
           }
           report.levels.push(level);
         }

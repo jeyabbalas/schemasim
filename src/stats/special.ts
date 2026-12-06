@@ -62,11 +62,8 @@ function erfSmall(x: number): number {
   return (x * (num + ERF_A[3]!)) / (den + ERF_B[3]!);
 }
 
-/** erfc(y) for y > 0.46875. */
-function erfcLarge(y: number): number {
-  // erfc(27.3) is already below the smallest subnormal double.
-  if (y > 27.3) return 0;
-  let result: number;
+/** erfc(y) · exp(y²) for y > 0.46875: the rational part of Cody's approximation, which varies slowly. */
+function erfcScaled(y: number): number {
   if (y <= 4) {
     let num = ERF_C[8]! * y;
     let den = y;
@@ -74,21 +71,38 @@ function erfcLarge(y: number): number {
       num = (num + ERF_C[i]!) * y;
       den = (den + ERF_D[i]!) * y;
     }
-    result = (num + ERF_C[7]!) / (den + ERF_D[7]!);
-  } else {
-    const r = 1 / (y * y);
-    let num = ERF_P[5]! * r;
-    let den = r;
-    for (let i = 0; i < 4; i++) {
-      num = (num + ERF_P[i]!) * r;
-      den = (den + ERF_Q[i]!) * r;
-    }
-    result = (INV_SQRT_PI - (r * (num + ERF_P[4]!)) / (den + ERF_Q[4]!)) / y;
+    return (num + ERF_C[7]!) / (den + ERF_D[7]!);
   }
-  // exp(-y²) computed as two factors so that the rounding of y² does not cost accuracy.
-  const ysq = Math.trunc(y * 16) / 16;
-  const del = (y - ysq) * (y + ysq);
-  return Math.exp(-ysq * ysq) * Math.exp(-del) * result;
+  const r = 1 / (y * y);
+  let num = ERF_P[5]! * r;
+  let den = r;
+  for (let i = 0; i < 4; i++) {
+    num = (num + ERF_P[i]!) * r;
+    den = (den + ERF_Q[i]!) * r;
+  }
+  return (INV_SQRT_PI - (r * (num + ERF_P[4]!)) / (den + ERF_Q[4]!)) / y;
+}
+
+/**
+ * exp(−scale · t²) for t >= 0, where scale is 1 or ½. Squaring t first would round the
+ * exponent, an error the exponential then magnifies by t²: several digits in the far tail.
+ * Instead t is split into a leading part with few enough bits for its square to be exact
+ * and a small remainder (the device used in Cody's CALERF and in R's pnorm).
+ */
+function expNegSquare(t: number, scale: number): number {
+  // Beyond 64 the result has long since underflowed (and the split would not survive an infinite t).
+  if (!(t < 64)) return Math.exp(-scale * t * t);
+  const head = Math.trunc(t * 16) / 16;
+  const del = (t - head) * (t + head);
+  return Math.exp(-scale * head * head) * Math.exp(-scale * del);
+}
+
+/** Beyond this, erfc is below the smallest subnormal double. */
+const ERFC_UNDERFLOW = 27.3;
+
+/** erfc(y) for y > 0.46875. */
+function erfcLarge(y: number): number {
+  return y > ERFC_UNDERFLOW ? 0 : expNegSquare(y, 1) * erfcScaled(y);
 }
 
 /** The error function, erf(x) = (2/√π) ∫₀ˣ exp(−t²) dt. Relative error about 1e-16 (Cody 1969). */
@@ -113,19 +127,31 @@ export function erfc(x: number): number {
 // Standard normal distribution
 // ---------------------------------------------------------------------------------------
 
+/**
+ * P(Z > t) for a standard normal Z and t >= 0: half of erfc(t / √2), with the exponential
+ * taken from t itself so that the rounding of t / √2 is not magnified in the far tail.
+ */
+function normTail(t: number): number {
+  const y = t * Math.SQRT1_2;
+  if (y <= 0.46875) return 0.5 - 0.5 * erfSmall(y);
+  return y > ERFC_UNDERFLOW ? 0 : 0.5 * expNegSquare(t, 0.5) * erfcScaled(y);
+}
+
 /** Φ(z) = P(Z <= z) for a standard normal Z. Keeps full relative accuracy in the lower tail. */
 export function normCdf(z: number): number {
-  return 0.5 * erfc(-z * Math.SQRT1_2);
+  if (Number.isNaN(z)) return NaN;
+  return z <= 0 ? normTail(-z) : 1 - normTail(z);
 }
 
 /** 1 − Φ(z) = P(Z > z), with full relative accuracy in the upper tail. */
 export function normSf(z: number): number {
-  return 0.5 * erfc(z * Math.SQRT1_2);
+  if (Number.isNaN(z)) return NaN;
+  return z >= 0 ? normTail(z) : 1 - normTail(-z);
 }
 
-/** The standard normal density. */
+/** The standard normal density, accurate to rounding however far out. */
 export function normPdf(z: number): number {
-  return Math.exp(-0.5 * z * z) / SQRT_2PI;
+  return expNegSquare(Math.abs(z), 0.5) / SQRT_2PI;
 }
 
 // Wichura, "Algorithm AS 241: The percentage points of the normal distribution", Applied

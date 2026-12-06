@@ -167,12 +167,11 @@ export function triangular(min: number, mode: number, max: number): Distribution
   const width = max - min;
   const left = mode - min;
   const right = max - mode;
-  /** P(X <= mode) and P(X > mode). */
+  // P(X <= mode) and P(X > mode). Beyond the mode each tail is written as its value at the
+  // mode plus a non-negative increment, rather than as one minus the other tail, so that it
+  // stays accurate when it is small (which happens when the mode sits at or near one end).
   const lowerSplit = left / width;
   const upperSplit = right / width;
-  // Beyond the mode each tail is written as its value at the mode plus a non-negative
-  // increment, rather than as one minus the other tail, so that it stays accurate when it
-  // is small (which happens when the mode sits at or near one end).
   const cdf = (x: number): number => {
     if (x <= min) return 0;
     if (x >= max) return 1;

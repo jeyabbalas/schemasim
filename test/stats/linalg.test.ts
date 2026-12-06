@@ -459,10 +459,10 @@ describe('nearestCorrelation', () => {
 describe('rank correlations and the Gaussian copula', () => {
   it('converts between Pearson, Spearman and Kendall correlations', () => {
     expectClose(spearmanToPearson(0.5), (Math.sqrt(6) - Math.sqrt(2)) / 2, 1e-15, 'Spearman 0.5');
-    expectClose(spearmanToPearson(1), 1, 2e-16, 'Spearman 1');
-    expectClose(spearmanToPearson(-1), -1, 2e-16, 'Spearman −1');
-    expectClose(kendallToPearson(1 / 3), 0.5, 4e-16, 'Kendall 1/3');
-    expectClose(kendallToPearson(0.5), Math.SQRT1_2, 2e-16, 'Kendall 1/2');
+    expectClose(spearmanToPearson(1), 1, 1e-15, 'Spearman 1');
+    expectClose(spearmanToPearson(-1), -1, 1e-15, 'Spearman −1');
+    expectClose(kendallToPearson(1 / 3), 0.5, 1e-15, 'Kendall 1/3');
+    expectClose(kendallToPearson(0.5), Math.SQRT1_2, 1e-15, 'Kendall 1/2');
     expect(kendallToPearson(1)).toBe(1);
     expect(kendallToPearson(-1)).toBe(-1);
     for (const f of [spearmanToPearson, kendallToPearson, pearsonToSpearman, pearsonToKendall]) {

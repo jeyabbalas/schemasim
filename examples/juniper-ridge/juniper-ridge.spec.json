@@ -1,0 +1,118 @@
+{
+  "$schema": "https://jeyabbalas.github.io/schemasim/spec.schema.json",
+  "description": "A worked specification for the fictional Juniper Ridge Cohort Study: marginals, conditional distributions, regression models, formulas, list lengths, latent variables, correlations and missing data.",
+  "records": 5000,
+  "seed": 2024,
+  "variables": {
+    "enrolment_site": { "probabilities": { "1": 0.4, "2": 0.25, "3": 0.25, "4": 0.1 } },
+    "age_at_enrolment": { "mean": 56, "sd": 11 },
+    "sex_at_birth": { "probabilities": { "Male": 0.45, "Female": 0.55 } },
+    "education_level": { "probabilities": { "1": 0.08, "2": 0.14, "3": 0.3, "4": 0.2, "5": 0.19, "6": 0.08, "-999": 0.01 } },
+    "ancestry_groups": { "count": { "probabilities": { "1": 0.92, "2": 0.08 } } },
+    "ancestry_groups[]": { "probabilities": { "3": 0.6, "5": 0.15, "1": 0.1, "2": 0.05, "4": 0.04, "6": 0.02, "7": 0.02, "8": 0.01, "-999": 0.01 } },
+    "longest_occupation": { "values": ["teacher", "nurse", "farm worker", "machine operator", "shop assistant", "office clerk", "driver", "REFUSED"] },
+    "residence.setting": { "probabilities": { "Urban": 0.5, "Small town": 0.3, "Rural": 0.2 } },
+    "residence.years_at_address": { "formula": "min(years_here, age_at_enrolment)" },
+    "height_cm": {
+      "probabilities": { "-555": 0.02, "-999": 0.005 },
+      "cases": [
+        { "when": { "sex_at_birth": 1 }, "mean": 176, "sd": 7 },
+        { "when": { "sex_at_birth": 2 }, "mean": 163, "sd": 6.5 }
+      ]
+    },
+    "weight_kg": {
+      "probabilities": { "-555": 0.02, "-999": 0.01 },
+      "model": { "type": "linear", "link": "log", "baseline": 70, "sd": 0.17, "terms": [
+        { "variable": "height_cm", "per": 10, "center": 165, "ratio": 1.1 },
+        { "variable": "frailty", "ratio": 0.97 }
+      ] }
+    },
+    "bmi": { "formula": "weight_kg / (height_cm / 100) ^ 2" },
+    "waist_cm": {
+      "note": "Waist follows body mass index: about 2.2 cm per BMI unit, wider in men.",
+      "model": { "type": "linear", "intercept": 88, "sd": 6, "terms": [
+        { "variable": "bmi", "center": 26, "beta": 2.2 },
+        { "variable": "sex_at_birth", "level": "Male", "beta": 7 }
+      ] }
+    },
+    "ever_smoked": {
+      "probabilities": { "-999": 0.01 },
+      "model": { "type": "logistic", "prevalence": 0.42, "terms": [
+        { "variable": "sex_at_birth", "level": "Male", "oddsRatio": 1.6 },
+        { "variable": "education_level", "level": [5, 6], "oddsRatio": 0.6 }
+      ] }
+    },
+    "smoking_status": { "probabilities": { "Current smoker": 0.35, "Former smoker": 0.64, "-999": 0.01 } },
+    "age_started_smoking": { "mean": 18, "sd": 4, "max": 45 },
+    "cigarettes_per_day": { "dist": "negbinomial", "mean": 14, "size": 3 },
+    "years_since_quit": { "formula": "round((age_at_enrolment - age_started_smoking) * quit_fraction)" },
+    "pack_years": { "formula": "smoking_status == 1 ? cigarettes_per_day / 20 * (age_at_enrolment - age_started_smoking) : cigarettes_per_day / 20 * (age_at_enrolment - age_started_smoking - years_since_quit)" },
+    "current_drinker": { "probabilities": { "1": 0.68, "0": 0.31, "-999": 0.01 } },
+    "drinks_per_week": { "dist": "gamma", "mean": 6, "sd": 6, "decimals": 0 },
+    "age_at_menarche": { "mean": 12.8, "sd": 1.4 },
+    "ever_pregnant": { "probabilities": { "1": 0.84, "0": 0.15, "-999": 0.01 } },
+    "number_of_pregnancies": { "dist": "poisson", "mean": 2.6, "max": 9 },
+    "pregnancies": { "count": { "equals": "number_of_pregnancies" } },
+    "pregnancies[].outcome": { "probabilities": { "1": 0.78, "2": 0.01, "3": 0.14, "4": 0.06, "5": 0.01 } },
+    "pregnancies[].age_at_end": { "mean": 27, "sd": 5, "ascending": true },
+    "menopausal_status": { "cases": [
+      { "when": { "age_at_enrolment": { "max": 44 } }, "probabilities": { "1": 0.93, "2": 0.03, "3": 0.04 } },
+      { "when": { "age_at_enrolment": { "min": 45, "max": 54 } }, "probabilities": { "1": 0.42, "2": 0.45, "3": 0.11, "-888": 0.02 } },
+      { "probabilities": { "1": 0.02, "2": 0.82, "3": 0.16 } }
+    ] },
+    "age_at_menopause": { "mean": 50, "sd": 4 },
+    "family_history_cancer": { "probabilities": { "1": 0.3, "0": 0.66, "-888": 0.04 } },
+    "family_cancers": { "count": { "probabilities": { "1": 0.75, "2": 0.2, "3": 0.05 } } },
+    "self_rated_health": { "model": { "type": "ordinal", "baseline": { "1": 0.18, "2": 0.33, "3": 0.32, "4": 0.13, "5": 0.04 }, "terms": [
+      { "variable": "age_at_enrolment", "per": 10, "center": 55, "oddsRatio": 1.25 },
+      { "variable": "frailty", "oddsRatio": 1.8 }
+    ] } },
+    "hypertension_ever": { "model": { "type": "logistic", "baseline": 0.22, "terms": [
+      { "variable": "age_at_enrolment", "per": 10, "center": 55, "oddsRatio": 1.6 },
+      { "variable": "bmi", "per": 5, "center": 25, "oddsRatio": 1.4 }
+    ] } },
+    "diabetes_ever": { "model": { "type": "logistic", "prevalence": 0.11, "terms": [
+      { "variable": "bmi", "per": 5, "center": 25, "oddsRatio": 1.7 },
+      { "variable": "hypertension_ever", "level": 1, "oddsRatio": 2.0 }
+    ] } },
+    "resting_pulse_bpm": { "mean": 70, "sd": 10 },
+    "fasting_sample": { "probabilities": { "true": 0.7 } },
+    "biomarkers.*": { "dist": "lognormal", "median": 40, "sdlog": 0.6 },
+    "followup_visits": { "count": { "dist": "binomial", "size": 10, "prob": 0.6 } },
+    "followup_visits[].new_cancer_diagnosis": { "probabilities": { "1": 0.01 } },
+    "vital_status": { "model": { "type": "logistic", "event": "Deceased", "baseline": 0.05, "terms": [
+      { "variable": "age_at_enrolment", "per": 10, "center": 55, "oddsRatio": 2.2 },
+      { "variable": "smoking_status", "level": "Current smoker", "oddsRatio": 2.0 },
+      { "variable": "frailty", "oddsRatio": 1.5 }
+    ] } },
+    "cancer_diagnosis": { "model": { "type": "logistic", "prevalence": 0.09, "terms": [
+      { "variable": "age_at_enrolment", "per": 10, "center": 55, "oddsRatio": 1.7 },
+      { "variable": "ever_smoked", "level": 1, "oddsRatio": 1.5 },
+      { "variable": "family_history_cancer", "level": 1, "oddsRatio": 1.4 }
+    ] } },
+    "cancer_site": { "cases": [
+      { "when": { "sex_at_birth": 2 }, "weights": { "Breast": 32, "Colon or rectum": 11, "Lung": 12, "Ovary": 3, "Uterus": 6, "Bladder": 2, "8": 5, "9": 8, "99": 21 } },
+      { "when": { "sex_at_birth": 1 }, "weights": { "Prostate": 28, "Colon or rectum": 13, "Lung": 14, "Bladder": 7, "8": 6, "9": 9, "99": 23 } }
+    ] },
+    "cancer_stage": { "probabilities": { "1": 0.38, "2": 0.24, "3": 0.18, "4": 0.14, "-555": 0.06 } },
+    "followup_years": { "cases": [
+      { "when": { "any": [{ "cancer_diagnosis": 1 }, { "vital_status": 2 }] }, "dist": "uniform", "min": 0.1, "max": 10.9 },
+      { "value": 11 }
+    ] }
+  },
+  "latent": {
+    "frailty": { "dist": "normal", "mean": 0, "sd": 1 },
+    "quit_fraction": { "dist": "beta", "alpha": 2, "beta": 3 },
+    "years_here": { "dist": "gamma", "mean": 14, "sd": 11 }
+  },
+  "correlations": [
+    { "pairs": [["fruit_veg_servings_per_day", "moderate_activity_minutes_per_week", 0.25], ["red_meat_servings_per_week", "fruit_veg_servings_per_day", -0.2]] }
+  ],
+  "missing": {
+    "variables": {
+      "resting_pulse_bpm": 0.04,
+      "household_income_band": { "rate": 0.03, "as": 9, "cases": [{ "when": { "education_level": [1, 2] }, "rate": 0.12 }] },
+      "waist_cm": { "model": { "baseline": 0.02, "terms": [{ "variable": "questionnaire_mode", "level": 2, "oddsRatio": 4 }] } }
+    }
+  }
+}

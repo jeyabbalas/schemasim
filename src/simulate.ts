@@ -5,15 +5,17 @@ import { columnsOf } from './columns.js';
 import { Engine, type RecordOptions } from './engine/engine.js';
 import { Diagnostics } from './engine/types.js';
 import { SchemaSimError } from './errors.js';
-import { createTableWriter } from './io/index.js';
+import { MemorySink, createTableWriter } from './io/index.js';
 import type { Column, Format, Sink, WriterOptions } from './io/types.js';
-import { valueKey, type JsonObject } from './json.js';
+import { valueKey, type Json, type JsonObject } from './json.js';
 import { hashString32 } from './rng.js';
 import { compileModel, type RecordModel, type TableModel, type ValueModel } from './schema/model.js';
 import { SchemaSet, type SchemaDocument } from './schema/resolve.js';
+import type { ValidationIssue } from './schema/validate.js';
 import { applySpec, type AppliedSpec } from './spec/apply.js';
 import { Issues, didYouMean, formatIssue, type Issue } from './spec/issues.js';
 import type { SimulationSpec } from './spec/types.js';
+import { version } from './version.js';
 
 export interface SimulatorOptions {
   /** The JSON Schema documents of the table: the index schema and everything it refers to. */
@@ -173,7 +175,7 @@ export class Simulator {
   /** Fit the intercepts of models that were given an overall figure, one after the other in drawing order. */
   private calibrate(records: number, issues: Issues): void {
     const calibrations = this.applied.calibrations;
-    if (calibrations.length === 0) return;
+    if (calibrations.length === 0 || records <= 0) return;
     const position = new Map<string, number>();
     this.engine.root.order.forEach((node, i) => {
       const plan = this.engine.root.plans[node];
@@ -323,6 +325,11 @@ export class Simulator {
     this.checkCount(count, options.start ?? 0);
     const { records: _records, onProgress, batchSize, start, ...writerOptions } = options;
     void _records;
+    if (format === 'parquet') {
+      // Formats that can carry a note say what the file is: nobody should mistake it for real data.
+      const provenance = { simulated: true, generator: `schemasim ${version}`, seed: this.seed, firstRecord: start ?? 0, records: count, schema: this.model.title ?? this.model.root.uri };
+      writerOptions.metadata = { schemasim: JSON.stringify(provenance), ...writerOptions.metadata };
+    }
     const writer = createTableWriter(format, sink, this.columns(), writerOptions);
     const batchOptions: BatchOptions = { batchSize: batchSize ?? 2000 };
     if (start !== undefined) batchOptions.start = start;
@@ -333,7 +340,39 @@ export class Simulator {
     await writer.close();
     return writer.rows;
   }
+
+  /**
+   * Simulate `records` records and return them as the bytes of a file in the given format.
+   * Everything is held in memory: meant for small tables (the browser). For large ones use
+   * {@link write} with a sink that goes to disk.
+   */
+  async encode(
+    format: Format,
+    options: BatchOptions & WriterOptions & { records?: number; onProgress?: (written: number, total: number) => void } = {},
+  ): Promise<Uint8Array> {
+    const sink = new MemorySink();
+    await this.write(format, sink, options);
+    return sink.bytes();
+  }
+
+  /** Why a record is not valid against the schema: an empty list when it is valid. */
+  explain(record: Json, limit = 20): ValidationIssue[] {
+    return this.model.explainRecord(record, limit);
+  }
+
+  /** Is this record valid against the schema? Works for any record, not only simulated ones. */
+  isValid(record: Json): boolean {
+    return this.model.validateRecord(record);
+  }
 }
+
+/** The format to prefer for a table of this many records: Parquet once it is large. */
+export function preferredFormat(records: number): Format {
+  return records > LARGE_TABLE ? 'parquet' : 'json';
+}
+
+/** From this many records on, a table counts as large: Parquet is preferred and JSON is discouraged. */
+export const LARGE_TABLE = 100_000;
 
 /** Prepare a simulation. Throws a `SchemaSimError` when the schema or the specification is unusable. */
 export function createSimulator(options: SimulatorOptions): Simulator {

@@ -41,9 +41,14 @@ export function valueKey(value: Json | undefined): string {
     default:
       break;
   }
-  if (Array.isArray(value)) return `a[${value.map(valueKey).join(',')}]`;
+  if (Array.isArray(value)) return `a[${value.map(nestedKey).join(',')}]`;
   const keys = Object.keys(value).sort();
-  return `o{${keys.map((k) => `${JSON.stringify(k)}:${valueKey((value as JsonObject)[k])}`).join(',')}}`;
+  return `o{${keys.map((k) => `${JSON.stringify(k)}:${nestedKey((value as JsonObject)[k])}`).join(',')}}`;
+}
+
+/** Inside a list or an object a string is quoted, so that `["a,sb"]` and `["a", "b"]` get different keys. */
+function nestedKey(value: Json | undefined): string {
+  return typeof value === 'string' ? JSON.stringify(value) : valueKey(value);
 }
 
 /** Deep equality in the JSON Schema sense. */
