@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.org/dreamland/sleep/categories/sleep.json",
+  "title": "Sleep",
+  "type": "object",
+  "x-variable-group": "Sleep",
+  "properties": {
+    "sleep_minutes": {
+      "title": "Total sleep last night (minutes)",
+      "x-unit": "minutes",
+      "anyOf": [
+        { "type": "integer", "minimum": 0, "maximum": 960 },
+        { "$ref": "../../common/defs.json#/$defs/dont_know" }
+      ]
+    },
+    "nap_yesterday": {
+      "title": "Napped yesterday",
+      "oneOf": [
+        { "const": 0, "title": "No" },
+        { "const": 1, "title": "Yes" },
+        { "$ref": "../../common/defs.json#/$defs/dont_know" }
+      ]
+    },
+    "nap_minutes": {
+      "title": "Nap length yesterday (minutes)",
+      "x-unit": "minutes",
+      "anyOf": [
+        { "type": "integer", "minimum": 1, "maximum": 600 },
+        { "$ref": "../../common/defs.json#/$defs/not_applicable" },
+        { "$ref": "../../common/defs.json#/$defs/dont_know" }
+      ]
+    },
+    "bedtime": {
+      "title": "Usual bedtime (24-hour clock)",
+      "anyOf": [
+        { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+        { "const": null, "title": "Missing (blank cell)", "x-value-kind": "sentinel" }
+      ]
+    }
+  },
+  "required": ["sleep_minutes", "nap_yesterday", "nap_minutes", "bedtime"]
+}

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.org/dreamland/sleep/sleep.schema.json",
+  "title": "Dreamland Sleep Survey",
+  "description": "A fictional survey used to test schemasim's validator against the schemify house style.",
+  "type": "array",
+  "minItems": 1,
+  "uniqueItems": true,
+  "items": {
+    "type": "object",
+    "title": "One participant",
+    "allOf": [
+      { "$ref": "categories/identity.json" },
+      { "$ref": "categories/sleep.json" },
+      { "$ref": "categories/household.json" },
+      {
+        "$comment": "Skip pattern R001: nap_minutes is skipped when nap_yesterday = 0",
+        "x-provenance": { "default": "S01:Variables row 9", "type": "skip" },
+        "if": { "required": ["nap_yesterday"], "properties": { "nap_yesterday": { "const": 0 } } },
+        "then": { "properties": { "nap_minutes": { "const": -666 } } }
+      },
+      {
+        "$comment": "Applicability R001: nap_minutes is asked when nap_yesterday = 1",
+        "x-provenance": { "default": "S01:Variables row 9", "type": "applicability" },
+        "if": { "required": ["nap_yesterday"], "properties": { "nap_yesterday": { "const": 1 } } },
+        "then": { "properties": { "nap_minutes": { "not": { "const": -666 } } } }
+      },
+      {
+        "$comment": "Rule R002: nobody is listed in household when lives_alone = 1",
+        "if": { "required": ["lives_alone"], "properties": { "lives_alone": { "const": 1 } } },
+        "then": { "properties": { "household": { "maxItems": 0 } } }
+      },
+      {
+        "$comment": "Rule R003: at least one household member when lives_alone = 0",
+        "if": { "required": ["lives_alone"], "properties": { "lives_alone": { "const": 0 } } },
+        "then": { "properties": { "household": { "minItems": 1 } } }
+      }
+    ],
+    "unevaluatedProperties": false
+  }
+}

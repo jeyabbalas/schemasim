@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/schemasim-io/participants/categories/measures.json",
+  "title": "Measures",
+  "x-variable-group": "Measures",
+  "type": "object",
+  "properties": {
+    "age": {
+      "title": "Age at enrollment (years)",
+      "x-unit": "years",
+      "anyOf": [
+        { "type": "integer", "minimum": 18, "maximum": 110 },
+        { "$ref": "../../common/defs.json#/$defs/not_applicable" },
+        { "$ref": "../../common/defs.json#/$defs/dont_know" }
+      ]
+    },
+    "bmi": {
+      "title": "Body mass index (kg/m2)",
+      "x-unit": "kg/m2",
+      "anyOf": [
+        { "type": "number", "minimum": 10, "maximum": 80 },
+        { "$ref": "../../common/defs.json#/$defs/dont_know" }
+      ]
+    },
+    "smoking_status": {
+      "title": "Smoking status",
+      "oneOf": [
+        { "const": 0, "title": "Never" },
+        { "const": 1, "title": "Former" },
+        { "const": 2, "title": "Current" },
+        { "$ref": "../../common/defs.json#/$defs/missing" }
+      ]
+    },
+    "income_band": {
+      "title": "Household income band",
+      "oneOf": [
+        { "const": 1, "title": "Lower" },
+        { "const": 2, "title": "Middle" },
+        { "const": 3, "title": "Upper" },
+        { "$ref": "../../common/defs.json#/$defs/blank" }
+      ]
+    },
+    "education": {
+      "title": "Education level (legacy coding with SAS-style missing codes)",
+      "oneOf": [
+        { "const": 0, "title": "No degree" },
+        { "const": 1, "title": "Degree" },
+        { "const": ".", "title": "Missing", "x-value-kind": "sentinel" },
+        { "const": ".m", "title": "Missing: refused", "x-value-kind": "sentinel" }
+      ]
+    },
+    "notes": {
+      "title": "Interviewer notes",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    }
+  },
+  "required": ["age", "bmi", "smoking_status", "income_band", "education"]
+}

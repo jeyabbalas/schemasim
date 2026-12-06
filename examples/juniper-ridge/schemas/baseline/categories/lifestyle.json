@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/juniper-ridge/schemas/baseline/categories/lifestyle.json",
+  "title": "Alcohol, diet and physical activity",
+  "description": "Section D of the baseline questionnaire.",
+  "type": "object",
+  "x-variable-group": "lifestyle",
+  "properties": {
+    "current_drinker": {
+      "title": "Drank alcohol in the past 12 months",
+      "description": "Questionnaire D1: 'In the past 12 months, have you had any drink containing alcohol?'",
+      "x-provenance": {
+        "default": "S01:Variables row 30"
+      },
+      "oneOf": [
+        {
+          "$ref": "../../common/defs.json#/$defs/no"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/yes"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/refused"
+        }
+      ]
+    },
+    "drinks_per_week": {
+      "title": "Alcoholic drinks per week",
+      "description": "Questionnaire D2: 'In a typical week, how many standard drinks do you have?' Half drinks are allowed; less than half a drink a week is recorded as 0.",
+      "$comment": "Source coding: number 0 to 150; -777 Non-drinker; -888 Don't know; -999 Refused. The code -777 belongs to this variable alone: participants who answered No at D1 were not asked D2, and the data dictionary labels them Non-drinker instead of using -666.",
+      "x-provenance": {
+        "default": "S01:Variables row 31",
+        "sentinels": "S01:Codes row 6",
+        "universe": "S02:D1"
+      },
+      "x-unit": "drinks/week",
+      "x-universe": "Participants who drank alcohol in the past 12 months (current_drinker = 1)",
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 150
+        },
+        {
+          "const": -777,
+          "title": "Non-drinker (question not asked)",
+          "x-value-kind": "sentinel"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/refused"
+        }
+      ]
+    },
+    "fruit_veg_servings_per_day": {
+      "title": "Fruit and vegetable servings per day",
+      "description": "Questionnaire D3: 'On a typical day, how many servings of fruit and vegetables do you eat?'",
+      "x-provenance": {
+        "default": "S01:Variables row 32"
+      },
+      "x-unit": "servings/day",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "red_meat_servings_per_week": {
+      "title": "Red and processed meat servings per week",
+      "description": "Questionnaire D4: 'In a typical week, how many servings of red or processed meat do you eat?'",
+      "x-provenance": {
+        "default": "S01:Variables row 33"
+      },
+      "x-unit": "servings/week",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 40
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "moderate_activity_minutes_per_week": {
+      "title": "Moderate or vigorous activity per week (minutes)",
+      "description": "Questionnaire D5: 'In a typical week, how many minutes do you spend on activity that makes you breathe harder than normal?'",
+      "$comment": "Source coding: minutes 0 to 2520; 999 Don't know / not sure. Question D5 and its code come unchanged from the short activity form the study adopted, so this variable does not use -888. Dictionary defect: 999 minutes is also a possible answer; the code wins, so the typed branch excludes 999.",
+      "x-provenance": {
+        "default": "S01:Variables row 34",
+        "sentinels": "S01:Codes row 12",
+        "maximum": "S01:Notes row 17"
+      },
+      "x-unit": "minutes/week",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2520,
+          "not": {
+            "enum": [
+              999
+            ]
+          }
+        },
+        {
+          "const": 999,
+          "title": "Don't know / not sure",
+          "x-value-kind": "sentinel"
+        }
+      ]
+    }
+  },
+  "required": [
+    "current_drinker",
+    "drinks_per_week",
+    "fruit_veg_servings_per_day",
+    "red_meat_servings_per_week",
+    "moderate_activity_minutes_per_week"
+  ]
+}

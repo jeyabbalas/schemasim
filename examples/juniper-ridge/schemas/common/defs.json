@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/juniper-ridge/schemas/common/defs.json",
+  "title": "Juniper Ridge Cohort Study — shared definitions",
+  "description": "Special codes and reusable value types shared by the schema files of the fictional Juniper Ridge Cohort Study.",
+  "$defs": {
+    "not_applicable": {
+      "const": -666,
+      "title": "Not applicable (skipped by design)",
+      "description": "The question was not asked because an earlier answer routed the participant past it.",
+      "x-value-kind": "sentinel",
+      "x-provenance": {
+        "default": "S01:Codes row 2"
+      }
+    },
+    "dont_know": {
+      "const": -888,
+      "title": "Don't know",
+      "description": "The participant was asked and could not say.",
+      "x-value-kind": "sentinel",
+      "x-provenance": {
+        "default": "S01:Codes row 3"
+      }
+    },
+    "refused": {
+      "const": -999,
+      "title": "Refused",
+      "description": "The participant was asked and declined to answer, or declined a measurement.",
+      "x-value-kind": "sentinel",
+      "x-provenance": {
+        "default": "S01:Codes row 4"
+      }
+    },
+    "not_available": {
+      "const": -555,
+      "title": "Not available (not measured, recorded or derivable)",
+      "description": "A measurement that was not taken, a register item that was not recorded, or a derived value whose inputs are incomplete.",
+      "x-value-kind": "sentinel",
+      "x-provenance": {
+        "default": "S01:Codes row 5"
+      }
+    },
+    "not_applicable_text": {
+      "const": "NOT_APPLICABLE",
+      "title": "Not applicable (skipped by design)",
+      "description": "Text form of -666, used in date and text variables.",
+      "x-value-kind": "sentinel",
+      "x-provenance": {
+        "default": "S01:Codes row 7"
+      }
+    },
+    "unknown_text": {
+      "const": "UNKNOWN",
+      "title": "Unknown (not recorded)",
+      "description": "Text form of -555, used in date and text variables.",
+      "x-value-kind": "sentinel",
+      "x-provenance": {
+        "default": "S01:Codes row 8"
+      }
+    },
+    "refused_text": {
+      "const": "REFUSED",
+      "title": "Refused",
+      "description": "Text form of -999, used in date and text variables.",
+      "x-value-kind": "sentinel",
+      "x-provenance": {
+        "default": "S01:Codes row 9"
+      }
+    },
+    "no": {
+      "const": 0,
+      "title": "No",
+      "x-provenance": {
+        "default": "S01:Codes row 10"
+      }
+    },
+    "yes": {
+      "const": 1,
+      "title": "Yes",
+      "x-provenance": {
+        "default": "S01:Codes row 10"
+      }
+    },
+    "yes_no": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/no"
+        },
+        {
+          "$ref": "#/$defs/yes"
+        }
+      ],
+      "title": "Yes or no",
+      "x-provenance": {
+        "default": "S01:Codes row 10"
+      }
+    },
+    "participant_id": {
+      "type": "string",
+      "pattern": "^JR[0-9]{6}$",
+      "title": "Participant identifier",
+      "x-provenance": {
+        "default": "S01:Notes row 2"
+      }
+    },
+    "enrolment_period_date": {
+      "type": "string",
+      "pattern": "^201[0-2]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+      "title": "Date in the enrolment period (2010 to 2012), YYYY-MM-DD",
+      "x-provenance": {
+        "default": "S01:Notes row 3"
+      }
+    },
+    "followup_period_date": {
+      "type": "string",
+      "pattern": "^20(1[3-9]|2[0-3])-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+      "title": "Date in the follow-up period (2013 to 2023), YYYY-MM-DD",
+      "x-provenance": {
+        "default": "S01:Notes row 3"
+      }
+    }
+  }
+}

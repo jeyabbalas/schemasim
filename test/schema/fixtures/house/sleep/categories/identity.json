@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.org/dreamland/sleep/categories/identity.json",
+  "title": "Identity",
+  "type": "object",
+  "x-variable-group": "Identity",
+  "properties": {
+    "participant_id": {
+      "title": "Participant ID",
+      "x-role": "primary key",
+      "$ref": "../../common/defs.json#/$defs/participant_id"
+    },
+    "sex": {
+      "title": "Sex",
+      "oneOf": [
+        { "const": 1, "title": "Female" },
+        { "const": 2, "title": "Male" },
+        { "$ref": "../../common/defs.json#/$defs/prefer_not", "title": "Prefer not to answer" }
+      ]
+    },
+    "age": {
+      "title": "Age",
+      "x-unit": "years",
+      "anyOf": [
+        { "type": "integer", "minimum": 18, "maximum": 110 },
+        { "$ref": "../../common/defs.json#/$defs/dont_know" }
+      ]
+    }
+  },
+  "required": ["participant_id", "sex", "age"]
+}

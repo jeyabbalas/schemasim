@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/schemasim-io/participants/categories/identity.json",
+  "title": "Identity",
+  "x-variable-group": "Identity",
+  "type": "object",
+  "properties": {
+    "participant_id": {
+      "title": "Participant identifier",
+      "x-role": "primary key",
+      "$ref": "../../common/defs.json#/$defs/participant_id"
+    },
+    "site_code": {
+      "title": "Recruiting site",
+      "oneOf": [
+        { "const": "001", "title": "North clinic" },
+        { "const": "002", "title": "Harbor clinic" },
+        { "const": "007", "title": "Mobile unit" }
+      ]
+    },
+    "consented": {
+      "title": "Consent given",
+      "type": "boolean"
+    },
+    "household_size_text": {
+      "title": "Household size, as entered",
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    }
+  },
+  "required": ["participant_id", "site_code", "consented", "household_size_text"]
+}

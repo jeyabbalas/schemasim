@@ -1,0 +1,347 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/juniper-ridge/schemas/baseline/categories/reproductive_history.json",
+  "title": "Reproductive history",
+  "description": "Section E of the baseline questionnaire, asked only of participants whose sex recorded at birth is female.",
+  "type": "object",
+  "x-variable-group": "reproductive_history",
+  "properties": {
+    "age_at_menarche": {
+      "title": "Age at first menstrual period (years)",
+      "description": "Questionnaire E1: 'How old were you when you had your first menstrual period?'",
+      "x-provenance": {
+        "default": "S01:Variables row 35",
+        "universe": "S02:Section E heading"
+      },
+      "x-unit": "years",
+      "x-universe": "Participants whose sex recorded at birth is female (sex_at_birth = 2)",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 8,
+          "maximum": 20
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "ever_pregnant": {
+      "title": "Ever been pregnant",
+      "description": "Questionnaire E2: 'Have you ever been pregnant? Please count every pregnancy, whatever its outcome.'",
+      "x-provenance": {
+        "default": "S01:Variables row 36",
+        "universe": "S02:Section E heading"
+      },
+      "x-universe": "Participants whose sex recorded at birth is female (sex_at_birth = 2)",
+      "oneOf": [
+        {
+          "$ref": "../../common/defs.json#/$defs/no"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/yes"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/refused"
+        }
+      ]
+    },
+    "number_of_pregnancies": {
+      "title": "Number of pregnancies",
+      "description": "Questionnaire E3: 'How many times have you been pregnant?'",
+      "x-provenance": {
+        "default": "S01:Variables row 37",
+        "universe": "S02:E2"
+      },
+      "x-universe": "Women who have ever been pregnant (ever_pregnant = 1)",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 15
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "pregnancies": {
+      "title": "Pregnancy history",
+      "description": "Questionnaire E4: one line per pregnancy, in the order they happened. An empty list for participants who were never pregnant or were not asked.",
+      "$comment": "Not enforceable: the number of entries equals number_of_pregnancies whenever that is a count, and pregnancy_number runs 1, 2, 3 and so on without gaps or repeats.",
+      "x-provenance": {
+        "default": "S01:Variables row 38",
+        "maxItems": "S02:E4",
+        "universe": "S02:E2"
+      },
+      "x-universe": "Women who have ever been pregnant (ever_pregnant = 1); an empty list for everyone else",
+      "type": "array",
+      "maxItems": 15,
+      "items": {
+        "type": "object",
+        "properties": {
+          "pregnancy_number": {
+            "title": "Pregnancy number",
+            "description": "Position of the pregnancy in the participant's history, counted from 1.",
+            "x-provenance": {
+              "default": "S01:Variables row 39"
+            },
+            "x-role": "entity key",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 15
+          },
+          "outcome": {
+            "title": "How the pregnancy ended",
+            "description": "Questionnaire E4b: 'How did this pregnancy end?'",
+            "x-provenance": {
+              "default": "S01:Variables row 40"
+            },
+            "oneOf": [
+              {
+                "const": 1,
+                "title": "Live birth"
+              },
+              {
+                "const": 2,
+                "title": "Stillbirth"
+              },
+              {
+                "const": 3,
+                "title": "Miscarriage"
+              },
+              {
+                "const": 4,
+                "title": "Termination"
+              },
+              {
+                "const": 5,
+                "title": "Ectopic or molar pregnancy"
+              }
+            ]
+          },
+          "age_at_end": {
+            "title": "Age when the pregnancy ended (years)",
+            "description": "Questionnaire E4c: 'How old were you when this pregnancy ended?'",
+            "x-provenance": {
+              "default": "S01:Variables row 41"
+            },
+            "x-unit": "years",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 12,
+                "maximum": 55
+              },
+              {
+                "$ref": "../../common/defs.json#/$defs/dont_know"
+              }
+            ]
+          },
+          "breastfeeding_months": {
+            "title": "Months of breastfeeding",
+            "description": "Questionnaire E4d: 'For how many months did you breastfeed this child?' 0 means the child was not breastfed.",
+            "x-provenance": {
+              "default": "S01:Variables row 42",
+              "universe": "S02:E4d"
+            },
+            "x-unit": "months",
+            "x-universe": "Pregnancies that ended in a live birth (outcome = 1)",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 48
+              },
+              {
+                "$ref": "../../common/defs.json#/$defs/not_applicable"
+              },
+              {
+                "$ref": "../../common/defs.json#/$defs/dont_know"
+              }
+            ]
+          }
+        },
+        "required": [
+          "pregnancy_number",
+          "outcome",
+          "age_at_end",
+          "breastfeeding_months"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "$comment": "Skip pattern R020: a pregnancy that did not end in a live birth (outcome = 2, 3, 4 or 5) has no breastfeeding, so breastfeeding_months is -666. Questionnaire E4d: 'Live births only'.",
+            "x-provenance": {
+              "default": "S02:E4d"
+            },
+            "if": {
+              "required": [
+                "outcome"
+              ],
+              "properties": {
+                "outcome": {
+                  "enum": [
+                    2,
+                    3,
+                    4,
+                    5
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "breastfeeding_months": {
+                  "const": -666
+                }
+              }
+            }
+          },
+          {
+            "$comment": "Applicability R020: a pregnancy that ended in a live birth (outcome = 1) was asked about breastfeeding, so breastfeeding_months is never -666. Questionnaire E4d.",
+            "x-provenance": {
+              "default": "S02:E4d"
+            },
+            "if": {
+              "required": [
+                "outcome"
+              ],
+              "properties": {
+                "outcome": {
+                  "const": 1
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "breastfeeding_months": {
+                  "not": {
+                    "const": -666
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "oral_contraceptive_ever": {
+      "title": "Ever taken the contraceptive pill",
+      "description": "Questionnaire E5: 'Have you ever taken the contraceptive pill for a year or longer?'",
+      "x-provenance": {
+        "default": "S01:Variables row 43",
+        "universe": "S02:Section E heading"
+      },
+      "x-universe": "Participants whose sex recorded at birth is female (sex_at_birth = 2)",
+      "oneOf": [
+        {
+          "$ref": "../../common/defs.json#/$defs/no"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/yes"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "menopausal_status": {
+      "title": "Menopausal status at enrolment",
+      "description": "Questionnaire E6: 'Have your menstrual periods stopped for good?' and, if so, whether they stopped naturally or after an operation.",
+      "x-provenance": {
+        "default": "S01:Variables row 44",
+        "universe": "S02:Section E heading"
+      },
+      "x-universe": "Participants whose sex recorded at birth is female (sex_at_birth = 2)",
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Premenopausal"
+        },
+        {
+          "const": 2,
+          "title": "Postmenopausal, natural"
+        },
+        {
+          "const": 3,
+          "title": "Postmenopausal, surgical"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "age_at_menopause": {
+      "title": "Age at menopause (years)",
+      "description": "Questionnaire E7: 'How old were you when your periods stopped for good?'",
+      "x-provenance": {
+        "default": "S01:Variables row 45",
+        "universe": "S02:E6"
+      },
+      "x-unit": "years",
+      "x-universe": "Postmenopausal women (menopausal_status = 2 or 3)",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 25,
+          "maximum": 65
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "hormone_therapy_ever": {
+      "title": "Ever used menopausal hormone therapy",
+      "description": "Questionnaire E8: 'Have you ever used hormone therapy for menopausal symptoms?'",
+      "x-provenance": {
+        "default": "S01:Variables row 46",
+        "universe": "S02:E6"
+      },
+      "x-universe": "Postmenopausal women (menopausal_status = 2 or 3)",
+      "oneOf": [
+        {
+          "$ref": "../../common/defs.json#/$defs/no"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/yes"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    }
+  },
+  "required": [
+    "age_at_menarche",
+    "ever_pregnant",
+    "number_of_pregnancies",
+    "pregnancies",
+    "oral_contraceptive_ever",
+    "menopausal_status",
+    "age_at_menopause",
+    "hormone_therapy_ever"
+  ]
+}

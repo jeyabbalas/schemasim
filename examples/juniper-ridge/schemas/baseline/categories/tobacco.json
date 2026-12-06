@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/juniper-ridge/schemas/baseline/categories/tobacco.json",
+  "title": "Tobacco use",
+  "description": "Section C of the baseline questionnaire: cigarette smoking history, and the pack-years derived from it.",
+  "type": "object",
+  "x-variable-group": "tobacco",
+  "properties": {
+    "ever_smoked": {
+      "title": "Ever smoked 100 or more cigarettes",
+      "description": "Questionnaire C1: 'Have you smoked at least 100 cigarettes in your entire life?'",
+      "x-provenance": {
+        "default": "S01:Variables row 24"
+      },
+      "oneOf": [
+        {
+          "$ref": "../../common/defs.json#/$defs/no"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/yes"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/refused"
+        }
+      ]
+    },
+    "smoking_status": {
+      "title": "Current smoking status",
+      "description": "Questionnaire C2: 'Do you smoke cigarettes now?' Yes is recorded as current smoker, No as former smoker.",
+      "x-provenance": {
+        "default": "S01:Variables row 25",
+        "universe": "S02:C1"
+      },
+      "x-universe": "Ever-smokers (ever_smoked = 1)",
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Current smoker"
+        },
+        {
+          "const": 2,
+          "title": "Former smoker"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/refused"
+        }
+      ]
+    },
+    "age_started_smoking": {
+      "title": "Age started smoking regularly (years)",
+      "description": "Questionnaire C3: 'How old were you when you first started smoking regularly?'",
+      "x-provenance": {
+        "default": "S01:Variables row 26",
+        "universe": "S02:C1"
+      },
+      "x-unit": "years",
+      "x-universe": "Ever-smokers (ever_smoked = 1)",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 8,
+          "maximum": 75
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "cigarettes_per_day": {
+      "title": "Usual number of cigarettes per day",
+      "description": "Questionnaire C4: 'On average, how many cigarettes do you (did you) smoke a day?' Former smokers answer for the years when they smoked.",
+      "x-provenance": {
+        "default": "S01:Variables row 27",
+        "universe": "S02:C1"
+      },
+      "x-unit": "cigarettes/day",
+      "x-universe": "Ever-smokers (ever_smoked = 1)",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/refused"
+        }
+      ]
+    },
+    "years_since_quit": {
+      "title": "Years since quitting smoking",
+      "description": "Questionnaire C5: 'How many years ago did you stop smoking?' Less than one year is recorded as 0.",
+      "x-provenance": {
+        "default": "S01:Variables row 28",
+        "universe": "S02:C5"
+      },
+      "x-unit": "years",
+      "x-universe": "Former smokers (smoking_status = 2)",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 70
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "pack_years": {
+      "title": "Cigarette pack-years",
+      "description": "Lifetime cigarette exposure derived by the data centre, rounded to one decimal place. Never-smokers hold 0.",
+      "x-provenance": {
+        "default": "S01:Variables row 29",
+        "derivation": "S01:Notes row 8"
+      },
+      "x-role": "derived measure",
+      "x-unit": "pack-years",
+      "x-derivation": "(cigarettes_per_day / 20) x years smoked, where years smoked is age_at_enrolment - age_started_smoking for current smokers and age_at_enrolment - years_since_quit - age_started_smoking for former smokers. 0 for never-smokers; not available (-555) when an input holds a special code.",
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 250
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_available"
+        }
+      ]
+    }
+  },
+  "required": [
+    "ever_smoked",
+    "smoking_status",
+    "age_started_smoking",
+    "cigarettes_per_day",
+    "years_since_quit",
+    "pack_years"
+  ]
+}

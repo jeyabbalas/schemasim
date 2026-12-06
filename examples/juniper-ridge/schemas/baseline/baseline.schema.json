@@ -1,0 +1,1265 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/juniper-ridge/schemas/baseline/baseline.schema.json",
+  "title": "Juniper Ridge Cohort Study — Baseline with linked follow-up",
+  "description": "Array of baseline records with their linked follow-up. One element is one participant.",
+  "$comment": "Fictional study, synthetic schema. Not enforceable here: participant_id is unique across rows; every date is a real calendar date (the date patterns accept 2011-02-31); bmi equals weight_kg / (height_cm / 100)^2 and pack_years follows its derivation; ages given in the questionnaire (age_started_smoking, age_at_menarche, age_at_menopause, pregnancies[].age_at_end) do not exceed age_at_enrolment; number_of_pregnancies equals the number of entries in pregnancies; pregnancy_number and visit_number run 1, 2, 3 and so on without gaps or repeats; visit_date rises from one visit to the next; followup_years agrees with cancer_diagnosis_date and vital_status; a relative named in family_cancers can have the site given, and a site reported in followup_visits fits sex_at_birth; a new cancer reported in followup_visits is not tied to cancer_diagnosis.",
+  "type": "array",
+  "minItems": 1,
+  "uniqueItems": true,
+  "items": {
+    "type": "object",
+    "title": "Baseline record",
+    "allOf": [
+      {
+        "$ref": "categories/identification.json"
+      },
+      {
+        "$ref": "categories/demographics.json"
+      },
+      {
+        "$ref": "categories/anthropometry.json"
+      },
+      {
+        "$ref": "categories/tobacco.json"
+      },
+      {
+        "$ref": "categories/lifestyle.json"
+      },
+      {
+        "$ref": "categories/reproductive_history.json"
+      },
+      {
+        "$ref": "categories/family_history.json"
+      },
+      {
+        "$ref": "categories/health_screening.json"
+      },
+      {
+        "$ref": "categories/followup.json"
+      },
+      {
+        "$comment": "Demographics routing R001: a refusal stands alone in ancestry_groups, so a list that holds -999 has no other entry. Questionnaire A2 prints 'Prefer not to say' apart from the tick boxes; data dictionary Notes row 4: 'The refusal code is never combined with a group code.'",
+        "x-provenance": {
+          "default": [
+            "S02:A2",
+            "S01:Notes row 4"
+          ]
+        },
+        "if": {
+          "required": [
+            "ancestry_groups"
+          ],
+          "properties": {
+            "ancestry_groups": {
+              "contains": {
+                "const": -999
+              }
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "ancestry_groups": {
+              "maxItems": 1
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Anthropometry routing R002: when height or weight was not measured or was refused (height_cm or weight_kg is -555 or -999), bmi cannot be derived and is -555. Data dictionary Notes row 5: 'BMI is not available unless both measurements are present.'",
+        "x-provenance": {
+          "default": "S01:Notes row 5"
+        },
+        "if": {
+          "anyOf": [
+            {
+              "required": [
+                "height_cm"
+              ],
+              "properties": {
+                "height_cm": {
+                  "enum": [
+                    -555,
+                    -999
+                  ]
+                }
+              }
+            },
+            {
+              "required": [
+                "weight_kg"
+              ],
+              "properties": {
+                "weight_kg": {
+                  "enum": [
+                    -555,
+                    -999
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "then": {
+          "properties": {
+            "bmi": {
+              "const": -555
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Anthropometry routing R003: when height and weight were both measured (neither height_cm nor weight_kg is -555 or -999), bmi was derived and is never -555. Data dictionary Notes row 5.",
+        "x-provenance": {
+          "default": "S01:Notes row 5"
+        },
+        "if": {
+          "required": [
+            "height_cm",
+            "weight_kg"
+          ],
+          "properties": {
+            "height_cm": {
+              "not": {
+                "enum": [
+                  -555,
+                  -999
+                ]
+              }
+            },
+            "weight_kg": {
+              "not": {
+                "enum": [
+                  -555,
+                  -999
+                ]
+              }
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "bmi": {
+              "not": {
+                "const": -555
+              }
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Anthropometry routing R004: a bmi below 18.5 is bmi_category 1, Underweight. Data dictionary Notes row 6 gives the cut-points 18.5, 25 and 30.",
+        "x-provenance": {
+          "default": "S01:Notes row 6"
+        },
+        "if": {
+          "required": [
+            "bmi"
+          ],
+          "properties": {
+            "bmi": {
+              "type": "number",
+              "exclusiveMaximum": 18.5,
+              "not": {
+                "enum": [
+                  -555
+                ]
+              }
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "bmi_category": {
+              "const": 1
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Anthropometry routing R005: a bmi from 18.5 to below 25 is bmi_category 2, Healthy weight. Data dictionary Notes row 6.",
+        "x-provenance": {
+          "default": "S01:Notes row 6"
+        },
+        "if": {
+          "required": [
+            "bmi"
+          ],
+          "properties": {
+            "bmi": {
+              "type": "number",
+              "minimum": 18.5,
+              "exclusiveMaximum": 25
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "bmi_category": {
+              "const": 2
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Anthropometry routing R006: a bmi from 25 to below 30 is bmi_category 3, Overweight. Data dictionary Notes row 6.",
+        "x-provenance": {
+          "default": "S01:Notes row 6"
+        },
+        "if": {
+          "required": [
+            "bmi"
+          ],
+          "properties": {
+            "bmi": {
+              "type": "number",
+              "minimum": 25,
+              "exclusiveMaximum": 30
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "bmi_category": {
+              "const": 3
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Anthropometry routing R007: a bmi of 30 or above is bmi_category 4, Obesity. Data dictionary Notes row 6.",
+        "x-provenance": {
+          "default": "S01:Notes row 6"
+        },
+        "if": {
+          "required": [
+            "bmi"
+          ],
+          "properties": {
+            "bmi": {
+              "type": "number",
+              "minimum": 30
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "bmi_category": {
+              "const": 4
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Anthropometry routing R008: when bmi is not available (-555), bmi_category is not available either and is -555. Data dictionary Notes row 6.",
+        "x-provenance": {
+          "default": "S01:Notes row 6"
+        },
+        "if": {
+          "required": [
+            "bmi"
+          ],
+          "properties": {
+            "bmi": {
+              "const": -555
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "bmi_category": {
+              "const": -555
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Skip pattern R009: participants who have not smoked 100 cigarettes (ever_smoked = 0), and those who refused the question (-999), skip the rest of Section C, so smoking_status, age_started_smoking, cigarettes_per_day and years_since_quit are -666. Questionnaire C1: 'If No, go to Section D'; data dictionary Notes row 7: a refusal at C1 is routed like No.",
+        "x-provenance": {
+          "default": [
+            "S02:C1",
+            "S01:Notes row 7"
+          ]
+        },
+        "if": {
+          "required": [
+            "ever_smoked"
+          ],
+          "properties": {
+            "ever_smoked": {
+              "enum": [
+                0,
+                -999
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "smoking_status": {
+              "const": -666
+            },
+            "age_started_smoking": {
+              "const": -666
+            },
+            "cigarettes_per_day": {
+              "const": -666
+            },
+            "years_since_quit": {
+              "const": -666
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Applicability R009: ever-smokers (ever_smoked = 1) were asked whether they smoke now, when they started and how much they smoke, so smoking_status, age_started_smoking and cigarettes_per_day are never -666. Questionnaire C1 to C4.",
+        "x-provenance": {
+          "default": "S02:C1"
+        },
+        "if": {
+          "required": [
+            "ever_smoked"
+          ],
+          "properties": {
+            "ever_smoked": {
+              "const": 1
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "smoking_status": {
+              "not": {
+                "const": -666
+              }
+            },
+            "age_started_smoking": {
+              "not": {
+                "const": -666
+              }
+            },
+            "cigarettes_per_day": {
+              "not": {
+                "const": -666
+              }
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Skip pattern R010: current smokers (smoking_status = 1), and ever-smokers who refused to say whether they smoke now (-999), were not asked when they quit, so years_since_quit is -666. Questionnaire C5: 'Former smokers only'; data dictionary Notes row 7: a refusal at C2 skips C5.",
+        "x-provenance": {
+          "default": [
+            "S02:C5",
+            "S01:Notes row 7"
+          ]
+        },
+        "if": {
+          "required": [
+            "smoking_status"
+          ],
+          "properties": {
+            "smoking_status": {
+              "enum": [
+                1,
+                -999
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "years_since_quit": {
+              "const": -666
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Applicability R010: former smokers (smoking_status = 2) were asked how long ago they quit, so years_since_quit is never -666. Questionnaire C5.",
+        "x-provenance": {
+          "default": "S02:C5"
+        },
+        "if": {
+          "required": [
+            "smoking_status"
+          ],
+          "properties": {
+            "smoking_status": {
+              "const": 2
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "years_since_quit": {
+              "not": {
+                "const": -666
+              }
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Smoking routing R011: never-smokers (ever_smoked = 0) have no cigarette exposure, so pack_years is 0. Data dictionary Notes row 8: 'Pack-years are set to 0 for never-smokers.'",
+        "x-provenance": {
+          "default": "S01:Notes row 8"
+        },
+        "if": {
+          "required": [
+            "ever_smoked"
+          ],
+          "properties": {
+            "ever_smoked": {
+              "const": 0
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "pack_years": {
+              "const": 0
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Smoking routing R012: when the smoking question was refused (ever_smoked = -999), pack-years cannot be derived, so pack_years is -555. Data dictionary Notes row 8.",
+        "x-provenance": {
+          "default": "S01:Notes row 8"
+        },
+        "if": {
+          "required": [
+            "ever_smoked"
+          ],
+          "properties": {
+            "ever_smoked": {
+              "const": -999
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "pack_years": {
+              "const": -555
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Skip pattern R013: participants who did not drink alcohol in the past 12 months (current_drinker = 0) were not asked how much they drink, so drinks_per_week is -777, Non-drinker. Questionnaire D1: 'If No, go to D3'; data dictionary Codes row 6: -777 is used for this variable only.",
+        "x-provenance": {
+          "default": [
+            "S02:D1",
+            "S01:Codes row 6"
+          ]
+        },
+        "if": {
+          "required": [
+            "current_drinker"
+          ],
+          "properties": {
+            "current_drinker": {
+              "const": 0
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "drinks_per_week": {
+              "const": -777
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Applicability R013: participants who drank alcohol in the past 12 months (current_drinker = 1) were asked how much, so drinks_per_week is never -777. Questionnaire D2.",
+        "x-provenance": {
+          "default": "S02:D1"
+        },
+        "if": {
+          "required": [
+            "current_drinker"
+          ],
+          "properties": {
+            "current_drinker": {
+              "const": 1
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "drinks_per_week": {
+              "not": {
+                "const": -777
+              }
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Alcohol routing R014: participants who refused the drinking question (current_drinker = -999) gave no amount either, so drinks_per_week is -888 or -999. Data dictionary Notes row 9: 'A refusal at D1 carries a missing code at D2.'",
+        "x-provenance": {
+          "default": "S01:Notes row 9"
+        },
+        "if": {
+          "required": [
+            "current_drinker"
+          ],
+          "properties": {
+            "current_drinker": {
+              "const": -999
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "drinks_per_week": {
+              "enum": [
+                -888,
+                -999
+              ]
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Skip pattern R015: participants whose sex recorded at birth is male (sex_at_birth = 1) skip Section E, so age_at_menarche, ever_pregnant, number_of_pregnancies, oral_contraceptive_ever, menopausal_status, age_at_menopause and hormone_therapy_ever are -666. Questionnaire Section E heading: 'For women only. Men: go to Section F.'",
+        "x-provenance": {
+          "default": "S02:Section E heading"
+        },
+        "if": {
+          "required": [
+            "sex_at_birth"
+          ],
+          "properties": {
+            "sex_at_birth": {
+              "const": 1
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "age_at_menarche": {
+              "const": -666
+            },
+            "ever_pregnant": {
+              "const": -666
+            },
+            "number_of_pregnancies": {
+              "const": -666
+            },
+            "oral_contraceptive_ever": {
+              "const": -666
+            },
+            "menopausal_status": {
+              "const": -666
+            },
+            "age_at_menopause": {
+              "const": -666
+            },
+            "hormone_therapy_ever": {
+              "const": -666
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Applicability R015: participants whose sex recorded at birth is female (sex_at_birth = 2) were asked Section E, so age_at_menarche, ever_pregnant, oral_contraceptive_ever and menopausal_status are never -666. Questionnaire Section E heading.",
+        "x-provenance": {
+          "default": "S02:Section E heading"
+        },
+        "if": {
+          "required": [
+            "sex_at_birth"
+          ],
+          "properties": {
+            "sex_at_birth": {
+              "const": 2
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "age_at_menarche": {
+              "not": {
+                "const": -666
+              }
+            },
+            "ever_pregnant": {
+              "not": {
+                "const": -666
+              }
+            },
+            "oral_contraceptive_ever": {
+              "not": {
+                "const": -666
+              }
+            },
+            "menopausal_status": {
+              "not": {
+                "const": -666
+              }
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Skip pattern R016: women who were never pregnant (ever_pregnant = 0), and those who refused the question (-999), were not asked how many pregnancies they had, so number_of_pregnancies is -666. Questionnaire E2: 'If No, go to E5'; data dictionary Notes row 10: a refusal at E2 is routed like No.",
+        "x-provenance": {
+          "default": [
+            "S02:E2",
+            "S01:Notes row 10"
+          ]
+        },
+        "if": {
+          "required": [
+            "ever_pregnant"
+          ],
+          "properties": {
+            "ever_pregnant": {
+              "enum": [
+                0,
+                -999
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "number_of_pregnancies": {
+              "const": -666
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Applicability R016: women who were ever pregnant (ever_pregnant = 1) were asked how many times, so number_of_pregnancies is never -666. Questionnaire E3.",
+        "x-provenance": {
+          "default": "S02:E2"
+        },
+        "if": {
+          "required": [
+            "ever_pregnant"
+          ],
+          "properties": {
+            "ever_pregnant": {
+              "const": 1
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "number_of_pregnancies": {
+              "not": {
+                "const": -666
+              }
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Reproductive routing R017: participants who were never pregnant (ever_pregnant = 0), refused the question (-999) or were not asked it (-666) have no pregnancy history, so pregnancies is an empty list. Questionnaire E2: 'If No, go to E5'.",
+        "x-provenance": {
+          "default": [
+            "S02:E2",
+            "S01:Notes row 10"
+          ]
+        },
+        "if": {
+          "required": [
+            "ever_pregnant"
+          ],
+          "properties": {
+            "ever_pregnant": {
+              "enum": [
+                0,
+                -999,
+                -666
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "pregnancies": {
+              "maxItems": 0
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Reproductive routing R018: women who were ever pregnant (ever_pregnant = 1) filled in at least one line of the pregnancy history, so pregnancies is not empty. Data dictionary Notes row 10: 'E4 is complete for every woman who answered Yes at E2.'",
+        "x-provenance": {
+          "default": "S01:Notes row 10"
+        },
+        "if": {
+          "required": [
+            "ever_pregnant"
+          ],
+          "properties": {
+            "ever_pregnant": {
+              "const": 1
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "pregnancies": {
+              "minItems": 1
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Skip pattern R019: premenopausal women (menopausal_status = 1), and women who did not know whether their periods had stopped (-888), were not asked about the menopause, so age_at_menopause and hormone_therapy_ever are -666. Questionnaire E6: 'If your periods have not stopped, go to Section F'; data dictionary Notes row 11: don't know at E6 is routed like premenopausal.",
+        "x-provenance": {
+          "default": [
+            "S02:E6",
+            "S01:Notes row 11"
+          ]
+        },
+        "if": {
+          "required": [
+            "menopausal_status"
+          ],
+          "properties": {
+            "menopausal_status": {
+              "enum": [
+                1,
+                -888
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "age_at_menopause": {
+              "const": -666
+            },
+            "hormone_therapy_ever": {
+              "const": -666
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Applicability R019: postmenopausal women (menopausal_status = 2 or 3) were asked their age at menopause and about hormone therapy, so age_at_menopause and hormone_therapy_ever are never -666. Questionnaire E7 and E8.",
+        "x-provenance": {
+          "default": "S02:E6"
+        },
+        "if": {
+          "required": [
+            "menopausal_status"
+          ],
+          "properties": {
+            "menopausal_status": {
+              "enum": [
+                2,
+                3
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "age_at_menopause": {
+              "not": {
+                "const": -666
+              }
+            },
+            "hormone_therapy_ever": {
+              "not": {
+                "const": -666
+              }
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Family history routing R021: participants with no first-degree relative with cancer (family_history_cancer = 0), and those who did not know (-888), listed no cancers, so family_cancers is an empty list. Questionnaire F1: 'If No or Don't know, go to Section G'.",
+        "x-provenance": {
+          "default": "S02:F1"
+        },
+        "if": {
+          "required": [
+            "family_history_cancer"
+          ],
+          "properties": {
+            "family_history_cancer": {
+              "enum": [
+                0,
+                -888
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "family_cancers": {
+              "maxItems": 0
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Family history routing R022: participants who reported cancer in a first-degree relative (family_history_cancer = 1) listed at least one cancer, so family_cancers is not empty. Data dictionary Notes row 12: 'F2 is complete for everyone who answered Yes at F1.'",
+        "x-provenance": {
+          "default": "S01:Notes row 12"
+        },
+        "if": {
+          "required": [
+            "family_history_cancer"
+          ],
+          "properties": {
+            "family_history_cancer": {
+              "const": 1
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "family_cancers": {
+              "minItems": 1
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Skip pattern R023: participants younger than 50 at enrolment (age_at_enrolment 30 to 49) were not asked about colorectal cancer screening, so colorectal_screening_ever, colorectal_screening_method and years_since_colorectal_screening are -666. Questionnaire G5: 'Ask if aged 50 or older'.",
+        "x-provenance": {
+          "default": "S02:G5"
+        },
+        "if": {
+          "required": [
+            "age_at_enrolment"
+          ],
+          "properties": {
+            "age_at_enrolment": {
+              "type": "integer",
+              "minimum": 30,
+              "maximum": 49
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "colorectal_screening_ever": {
+              "const": -666
+            },
+            "colorectal_screening_method": {
+              "const": -666
+            },
+            "years_since_colorectal_screening": {
+              "const": -666
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Applicability R023: participants aged 50 or older at enrolment (age_at_enrolment 50 to 79) were asked whether they were ever screened, so colorectal_screening_ever is never -666. Questionnaire G5.",
+        "x-provenance": {
+          "default": "S02:G5"
+        },
+        "if": {
+          "required": [
+            "age_at_enrolment"
+          ],
+          "properties": {
+            "age_at_enrolment": {
+              "type": "integer",
+              "minimum": 50,
+              "maximum": 79
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "colorectal_screening_ever": {
+              "not": {
+                "const": -666
+              }
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Skip pattern R024: participants who were never screened for colorectal cancer (colorectal_screening_ever = 0), and those who did not know (-888), were not asked about the test, so colorectal_screening_method and years_since_colorectal_screening are -666. Questionnaire G5: 'If No or Don't know, go to G8'.",
+        "x-provenance": {
+          "default": "S02:G5"
+        },
+        "if": {
+          "required": [
+            "colorectal_screening_ever"
+          ],
+          "properties": {
+            "colorectal_screening_ever": {
+              "enum": [
+                0,
+                -888
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "colorectal_screening_method": {
+              "const": -666
+            },
+            "years_since_colorectal_screening": {
+              "const": -666
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Applicability R024: participants who were screened for colorectal cancer (colorectal_screening_ever = 1) were asked which test and how long ago, so colorectal_screening_method and years_since_colorectal_screening are never -666. Questionnaire G6 and G7.",
+        "x-provenance": {
+          "default": "S02:G5"
+        },
+        "if": {
+          "required": [
+            "colorectal_screening_ever"
+          ],
+          "properties": {
+            "colorectal_screening_ever": {
+              "const": 1
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "colorectal_screening_method": {
+              "not": {
+                "const": -666
+              }
+            },
+            "years_since_colorectal_screening": {
+              "not": {
+                "const": -666
+              }
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Skip pattern R025: the lung screening question was asked only of ever-smokers aged 50 or older, so participants younger than 50 (age_at_enrolment 30 to 49), never-smokers (ever_smoked = 0) and those who refused the smoking question (-999) hold -666 in lung_ct_screening_ever. Questionnaire G8: 'Ask if aged 50 or older and Yes at C1'.",
+        "x-provenance": {
+          "default": "S02:G8"
+        },
+        "if": {
+          "anyOf": [
+            {
+              "required": [
+                "age_at_enrolment"
+              ],
+              "properties": {
+                "age_at_enrolment": {
+                  "type": "integer",
+                  "minimum": 30,
+                  "maximum": 49
+                }
+              }
+            },
+            {
+              "required": [
+                "ever_smoked"
+              ],
+              "properties": {
+                "ever_smoked": {
+                  "enum": [
+                    0,
+                    -999
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "then": {
+          "properties": {
+            "lung_ct_screening_ever": {
+              "const": -666
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Applicability R025: ever-smokers aged 50 or older (age_at_enrolment 50 to 79 and ever_smoked = 1) were asked about lung screening, so lung_ct_screening_ever is never -666. Questionnaire G8.",
+        "x-provenance": {
+          "default": "S02:G8"
+        },
+        "if": {
+          "required": [
+            "age_at_enrolment",
+            "ever_smoked"
+          ],
+          "properties": {
+            "age_at_enrolment": {
+              "type": "integer",
+              "minimum": 50,
+              "maximum": 79
+            },
+            "ever_smoked": {
+              "const": 1
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "lung_ct_screening_ever": {
+              "not": {
+                "const": -666
+              }
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Clinical routing R026: a fasting sample (fasting_sample = true) was drawn at least 8 hours after the last meal, so hours_since_last_meal is 8 to 24 or don't know. Clinic form item 5: 'Tick Fasting only when item 6 is 8 hours or more.'",
+        "x-provenance": {
+          "default": "S03:item 5"
+        },
+        "if": {
+          "required": [
+            "fasting_sample"
+          ],
+          "properties": {
+            "fasting_sample": {
+              "const": true
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "hours_since_last_meal": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 8,
+                  "maximum": 24
+                },
+                {
+                  "$ref": "../common/defs.json#/$defs/dont_know"
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Clinical routing R027: a sample that was not fasting (fasting_sample = false) was drawn less than 8 hours after the last meal, so hours_since_last_meal is 0 to 7 or don't know. Clinic form item 5.",
+        "x-provenance": {
+          "default": "S03:item 5"
+        },
+        "if": {
+          "required": [
+            "fasting_sample"
+          ],
+          "properties": {
+            "fasting_sample": {
+              "const": false
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "hours_since_last_meal": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 7
+                },
+                {
+                  "$ref": "../common/defs.json#/$defs/dont_know"
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Skip pattern R028: participants with no cancer diagnosed during follow-up (cancer_diagnosis = 0) have no diagnosis details, so cancer_diagnosis_date is NOT_APPLICABLE and cancer_site and cancer_stage are -666. Linkage protocol section 3: 'Diagnosis fields are filled for registry matches only.'",
+        "x-provenance": {
+          "default": "S04:section 3"
+        },
+        "if": {
+          "required": [
+            "cancer_diagnosis"
+          ],
+          "properties": {
+            "cancer_diagnosis": {
+              "const": 0
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "cancer_diagnosis_date": {
+              "const": "NOT_APPLICABLE"
+            },
+            "cancer_site": {
+              "const": -666
+            },
+            "cancer_stage": {
+              "const": -666
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Applicability R028: participants with a cancer diagnosed during follow-up (cancer_diagnosis = 1) have diagnosis details from the registry, so cancer_diagnosis_date is never NOT_APPLICABLE and cancer_site and cancer_stage are never -666. Linkage protocol section 3.",
+        "x-provenance": {
+          "default": "S04:section 3"
+        },
+        "if": {
+          "required": [
+            "cancer_diagnosis"
+          ],
+          "properties": {
+            "cancer_diagnosis": {
+              "const": 1
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "cancer_diagnosis_date": {
+              "not": {
+                "const": "NOT_APPLICABLE"
+              }
+            },
+            "cancer_site": {
+              "not": {
+                "const": -666
+              }
+            },
+            "cancer_stage": {
+              "not": {
+                "const": -666
+              }
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Outcome routing R029: participants whose sex recorded at birth is male (sex_at_birth = 1) cannot have cancer of the ovary or uterus, so cancer_site is never 5 or 6. Linkage protocol section 3: 'Registry matches failing the sex and site check are sent back for review.'",
+        "x-provenance": {
+          "default": "S04:section 3"
+        },
+        "if": {
+          "required": [
+            "sex_at_birth"
+          ],
+          "properties": {
+            "sex_at_birth": {
+              "const": 1
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "cancer_site": {
+              "enum": [
+                1,
+                2,
+                3,
+                4,
+                7,
+                8,
+                9,
+                99,
+                -666
+              ]
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Outcome routing R030: participants whose sex recorded at birth is female (sex_at_birth = 2) cannot have prostate cancer, so cancer_site is never 4. Linkage protocol section 3.",
+        "x-provenance": {
+          "default": "S04:section 3"
+        },
+        "if": {
+          "required": [
+            "sex_at_birth"
+          ],
+          "properties": {
+            "sex_at_birth": {
+              "const": 2
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "cancer_site": {
+              "enum": [
+                1,
+                2,
+                3,
+                5,
+                6,
+                7,
+                8,
+                9,
+                99,
+                -666
+              ]
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Skip pattern R031: participants alive at the end of follow-up (vital_status = 1) have no cause of death, so cause_of_death is -666. Linkage protocol section 4: 'Cause of death is filled for death register matches only.'",
+        "x-provenance": {
+          "default": "S04:section 4"
+        },
+        "if": {
+          "required": [
+            "vital_status"
+          ],
+          "properties": {
+            "vital_status": {
+              "const": 1
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "cause_of_death": {
+              "const": -666
+            }
+          }
+        }
+      },
+      {
+        "$comment": "Applicability R031: participants who died during follow-up (vital_status = 2) have a cause of death or the not-available code, so cause_of_death is never -666. Linkage protocol section 4.",
+        "x-provenance": {
+          "default": "S04:section 4"
+        },
+        "if": {
+          "required": [
+            "vital_status"
+          ],
+          "properties": {
+            "vital_status": {
+              "const": 2
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "cause_of_death": {
+              "not": {
+                "const": -666
+              }
+            }
+          }
+        }
+      }
+    ],
+    "unevaluatedProperties": false
+  }
+}

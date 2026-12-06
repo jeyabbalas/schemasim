@@ -1,0 +1,289 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/juniper-ridge/schemas/baseline/categories/health_screening.json",
+  "title": "Health, cancer screening and clinical measures",
+  "description": "Section G of the baseline questionnaire, then the pulse and the blood sample taken at the enrolment clinic visit.",
+  "type": "object",
+  "x-variable-group": "health_screening",
+  "properties": {
+    "self_rated_health": {
+      "title": "Self-rated general health",
+      "description": "Questionnaire G1: 'In general, would you say your health is excellent, very good, good, fair or poor?'",
+      "x-provenance": {
+        "default": "S01:Variables row 52"
+      },
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Excellent"
+        },
+        {
+          "const": 2,
+          "title": "Very good"
+        },
+        {
+          "const": 3,
+          "title": "Good"
+        },
+        {
+          "const": 4,
+          "title": "Fair"
+        },
+        {
+          "const": 5,
+          "title": "Poor"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/refused"
+        }
+      ]
+    },
+    "hypertension_ever": {
+      "title": "Ever told had high blood pressure",
+      "description": "Questionnaire G2: 'Has a doctor ever told you that you have high blood pressure?'",
+      "x-provenance": {
+        "default": "S01:Variables row 53"
+      },
+      "oneOf": [
+        {
+          "$ref": "../../common/defs.json#/$defs/no"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/yes"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "diabetes_ever": {
+      "title": "Ever told had diabetes",
+      "description": "Questionnaire G3: 'Has a doctor ever told you that you have diabetes?'",
+      "x-provenance": {
+        "default": "S01:Variables row 54"
+      },
+      "oneOf": [
+        {
+          "$ref": "../../common/defs.json#/$defs/no"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/yes"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "aspirin_regular_use": {
+      "title": "Regular aspirin use",
+      "description": "Questionnaire G4: 'Do you take aspirin at least three times a week?'",
+      "x-provenance": {
+        "default": "S01:Variables row 55"
+      },
+      "oneOf": [
+        {
+          "$ref": "../../common/defs.json#/$defs/no"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/yes"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "colorectal_screening_ever": {
+      "title": "Ever screened for colorectal cancer",
+      "description": "Questionnaire G5: 'Have you ever had a test to check for bowel cancer, such as a stool test or a colonoscopy?'",
+      "x-provenance": {
+        "default": "S01:Variables row 56",
+        "universe": "S02:G5"
+      },
+      "x-universe": "Participants aged 50 or older at enrolment (age_at_enrolment >= 50)",
+      "oneOf": [
+        {
+          "$ref": "../../common/defs.json#/$defs/no"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/yes"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "colorectal_screening_method": {
+      "title": "Most recent colorectal screening test",
+      "description": "Questionnaire G6: 'Which test did you have most recently?'",
+      "x-provenance": {
+        "default": "S01:Variables row 57",
+        "universe": "S02:G5"
+      },
+      "x-universe": "Participants aged 50 or older who were ever screened (colorectal_screening_ever = 1)",
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Stool test (FIT or FOBT)"
+        },
+        {
+          "const": 2,
+          "title": "Flexible sigmoidoscopy"
+        },
+        {
+          "const": 3,
+          "title": "Colonoscopy"
+        },
+        {
+          "const": 4,
+          "title": "CT colonography"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "years_since_colorectal_screening": {
+      "title": "Years since the most recent colorectal screening test",
+      "description": "Questionnaire G7: 'How many years ago was that test?' Less than one year is recorded as 0.",
+      "x-provenance": {
+        "default": "S01:Variables row 58",
+        "universe": "S02:G5"
+      },
+      "x-unit": "years",
+      "x-universe": "Participants aged 50 or older who were ever screened (colorectal_screening_ever = 1)",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 40
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "lung_ct_screening_ever": {
+      "title": "Ever had a low-dose CT scan to screen for lung cancer",
+      "description": "Questionnaire G8: 'Have you ever had a low-dose CT scan of your chest to check for lung cancer?'",
+      "x-provenance": {
+        "default": "S01:Variables row 59",
+        "universe": "S02:G8"
+      },
+      "x-universe": "Ever-smokers aged 50 or older at enrolment (age_at_enrolment >= 50 and ever_smoked = 1)",
+      "oneOf": [
+        {
+          "$ref": "../../common/defs.json#/$defs/no"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/yes"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "resting_pulse_bpm": {
+      "title": "Resting pulse (beats per minute)",
+      "description": "Clinic form item 4. Read from the clinic's monitor after five minutes seated.",
+      "$comment": "Source coding: integer 30 to 200; blank when no reading was taken. The monitor export leaves the cell empty and the data centre delivers it as it is, so the missing code of this variable is null.",
+      "x-provenance": {
+        "default": "S01:Variables row 60",
+        "sentinels": "S01:Codes row 11"
+      },
+      "x-unit": "beats/min",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 200
+        },
+        {
+          "const": null,
+          "title": "Missing (blank cell)",
+          "x-value-kind": "sentinel"
+        }
+      ]
+    },
+    "fasting_sample": {
+      "title": "Fasting blood sample",
+      "description": "Clinic form item 5. True when the phlebotomist recorded at least 8 hours since the participant last ate or drank anything but water.",
+      "x-provenance": {
+        "default": "S01:Variables row 61"
+      },
+      "type": "boolean"
+    },
+    "hours_since_last_meal": {
+      "title": "Hours since the last meal at the blood draw",
+      "description": "Clinic form item 6: 'How many hours ago did you last eat or drink anything other than water?' Whole hours; 24 means 24 or more.",
+      "x-provenance": {
+        "default": "S01:Variables row 62"
+      },
+      "x-unit": "hours",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 24
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "biomarkers": {
+      "title": "Blood biomarker results",
+      "description": "Laboratory results from the enrolment blood sample, one value per analyte measured. Each name is the laboratory's analyte code (JRL followed by three digits) and each value is the concentration in the unit the laboratory catalogue gives for that analyte. The analytes measured vary between participants; an empty object means no result has been reported.",
+      "x-provenance": {
+        "default": "S01:Variables row 63",
+        "propertyNames": "S03:item 7"
+      },
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^JRL[0-9]{3}$"
+      },
+      "additionalProperties": {
+        "title": "Analyte concentration",
+        "description": "Not available (-555) when the assay failed or the sample was insufficient.",
+        "x-provenance": {
+          "default": "S01:Variables row 64"
+        },
+        "anyOf": [
+          {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          {
+            "$ref": "../../common/defs.json#/$defs/not_available"
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "self_rated_health",
+    "hypertension_ever",
+    "diabetes_ever",
+    "aspirin_regular_use",
+    "colorectal_screening_ever",
+    "colorectal_screening_method",
+    "years_since_colorectal_screening",
+    "lung_ct_screening_ever",
+    "resting_pulse_bpm",
+    "fasting_sample",
+    "hours_since_last_meal",
+    "biomarkers"
+  ]
+}

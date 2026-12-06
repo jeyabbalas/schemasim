@@ -1,0 +1,459 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/juniper-ridge/schemas/baseline/categories/followup.json",
+  "title": "Follow-up and outcomes",
+  "description": "Follow-up visits held each year from 2013, and the outcomes obtained by linking participants to the regional cancer registry and the death register up to 31 December 2023.",
+  "type": "object",
+  "x-variable-group": "followup",
+  "properties": {
+    "followup_visits": {
+      "title": "Follow-up visits",
+      "description": "One entry per follow-up visit the participant attended, in date order. Visits were offered once a year from 2013; an empty list means none was attended.",
+      "$comment": "Not enforceable: visit_number runs 1, 2, 3 and so on without gaps or repeats, and each visit_date is later than the one before it. A new cancer reported at a visit is not tied to the registry outcome in cancer_diagnosis.",
+      "x-provenance": {
+        "default": "S04:section 2",
+        "maxItems": "S04:section 2"
+      },
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "properties": {
+          "visit_number": {
+            "title": "Visit number",
+            "description": "Position of the visit in the participant's follow-up, counted from 1.",
+            "x-provenance": {
+              "default": "S01:Variables row 66"
+            },
+            "x-role": "entity key",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "visit_date": {
+            "title": "Date of the visit",
+            "description": "As YYYY-MM-DD.",
+            "x-provenance": {
+              "default": "S01:Variables row 67"
+            },
+            "x-role": "time key",
+            "$ref": "../../common/defs.json#/$defs/followup_period_date"
+          },
+          "weight_kg": {
+            "title": "Body weight at the visit (kg)",
+            "description": "Visit form item 2. Measured in light clothing, to the nearest 0.1 kg.",
+            "x-provenance": {
+              "default": "S01:Variables row 68"
+            },
+            "x-unit": "kg",
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 30,
+                "maximum": 250
+              },
+              {
+                "$ref": "../../common/defs.json#/$defs/not_available"
+              }
+            ]
+          },
+          "self_rated_health": {
+            "title": "Self-rated general health at the visit",
+            "description": "Visit form item 3: 'In general, would you say your health is excellent, very good, good, fair or poor?'",
+            "x-provenance": {
+              "default": "S01:Variables row 69"
+            },
+            "oneOf": [
+              {
+                "const": 1,
+                "title": "Excellent"
+              },
+              {
+                "const": 2,
+                "title": "Very good"
+              },
+              {
+                "const": 3,
+                "title": "Good"
+              },
+              {
+                "const": 4,
+                "title": "Fair"
+              },
+              {
+                "const": 5,
+                "title": "Poor"
+              },
+              {
+                "$ref": "../../common/defs.json#/$defs/refused"
+              }
+            ]
+          },
+          "new_cancer_diagnosis": {
+            "title": "New cancer diagnosis since the previous contact",
+            "description": "Visit form item 5: 'Since we last saw you, has a doctor told you that you have cancer?'",
+            "x-provenance": {
+              "default": "S01:Variables row 70"
+            },
+            "$ref": "../../common/defs.json#/$defs/yes_no"
+          },
+          "cancer_site": {
+            "title": "Site of the newly diagnosed cancer",
+            "description": "Visit form item 6: 'Where in the body did the cancer start?'",
+            "$comment": "Site codes follow the study code list (data dictionary Notes row 15). Code 99 is a real answer, not a missing-value code.",
+            "x-provenance": {
+              "default": "S01:Variables row 71",
+              "universe": "S04:section 2"
+            },
+            "x-universe": "Visits that report a new cancer (new_cancer_diagnosis = 1)",
+            "oneOf": [
+              {
+                "const": 1,
+                "title": "Breast"
+              },
+              {
+                "const": 2,
+                "title": "Colon or rectum"
+              },
+              {
+                "const": 3,
+                "title": "Lung"
+              },
+              {
+                "const": 4,
+                "title": "Prostate"
+              },
+              {
+                "const": 5,
+                "title": "Ovary"
+              },
+              {
+                "const": 6,
+                "title": "Uterus"
+              },
+              {
+                "const": 7,
+                "title": "Bladder"
+              },
+              {
+                "const": 8,
+                "title": "Skin (melanoma)"
+              },
+              {
+                "const": 9,
+                "title": "Blood or lymphatic system"
+              },
+              {
+                "const": 99,
+                "title": "Other or unspecified site",
+                "x-value-kind": "value"
+              },
+              {
+                "$ref": "../../common/defs.json#/$defs/not_applicable"
+              },
+              {
+                "$ref": "../../common/defs.json#/$defs/dont_know"
+              }
+            ]
+          },
+          "stage": {
+            "title": "Stage of the newly diagnosed cancer",
+            "description": "Visit form item 7: 'What stage was the cancer when it was found?'",
+            "x-provenance": {
+              "default": "S01:Variables row 72",
+              "universe": "S04:section 2"
+            },
+            "x-universe": "Visits that report a new cancer (new_cancer_diagnosis = 1)",
+            "oneOf": [
+              {
+                "const": 1,
+                "title": "Stage I"
+              },
+              {
+                "const": 2,
+                "title": "Stage II"
+              },
+              {
+                "const": 3,
+                "title": "Stage III"
+              },
+              {
+                "const": 4,
+                "title": "Stage IV"
+              },
+              {
+                "$ref": "../../common/defs.json#/$defs/not_applicable"
+              },
+              {
+                "$ref": "../../common/defs.json#/$defs/dont_know"
+              }
+            ]
+          }
+        },
+        "required": [
+          "visit_number",
+          "visit_date",
+          "weight_kg",
+          "self_rated_health",
+          "new_cancer_diagnosis",
+          "cancer_site",
+          "stage"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "$comment": "Skip pattern R032: a visit with no new cancer diagnosis (new_cancer_diagnosis = 0) has no cancer details, so cancer_site and stage are -666. Visit form item 5: 'If No, end of form'.",
+            "x-provenance": {
+              "default": "S04:section 2"
+            },
+            "if": {
+              "required": [
+                "new_cancer_diagnosis"
+              ],
+              "properties": {
+                "new_cancer_diagnosis": {
+                  "const": 0
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "cancer_site": {
+                  "const": -666
+                },
+                "stage": {
+                  "const": -666
+                }
+              }
+            }
+          },
+          {
+            "$comment": "Applicability R032: a visit that reports a new cancer (new_cancer_diagnosis = 1) was asked its site and stage, so cancer_site and stage are never -666. Visit form items 6 and 7.",
+            "x-provenance": {
+              "default": "S04:section 2"
+            },
+            "if": {
+              "required": [
+                "new_cancer_diagnosis"
+              ],
+              "properties": {
+                "new_cancer_diagnosis": {
+                  "const": 1
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "cancer_site": {
+                  "not": {
+                    "const": -666
+                  }
+                },
+                "stage": {
+                  "not": {
+                    "const": -666
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "vital_status": {
+      "title": "Vital status at the end of follow-up",
+      "description": "From linkage to the death register, as at 31 December 2023.",
+      "x-provenance": {
+        "default": "S04:section 4"
+      },
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Alive"
+        },
+        {
+          "const": 2,
+          "title": "Deceased"
+        }
+      ]
+    },
+    "cause_of_death": {
+      "title": "Underlying cause of death",
+      "description": "Grouped from the cause on the death register. Not available (-555) when the register gives no cause.",
+      "x-provenance": {
+        "default": "S04:section 4",
+        "universe": "S04:section 4"
+      },
+      "x-universe": "Participants who died during follow-up (vital_status = 2)",
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Cancer"
+        },
+        {
+          "const": 2,
+          "title": "Cardiovascular disease"
+        },
+        {
+          "const": 3,
+          "title": "Respiratory disease"
+        },
+        {
+          "const": 4,
+          "title": "Injury or other external cause"
+        },
+        {
+          "const": 5,
+          "title": "Another cause"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_available"
+        }
+      ]
+    },
+    "followup_years": {
+      "title": "Years of follow-up",
+      "description": "Time from the start of follow-up on 1 January 2013 to death, the first cancer diagnosis or 31 December 2023, whichever came first, in years to one decimal place.",
+      "x-provenance": {
+        "default": "S04:section 3",
+        "derivation": "S04:section 3"
+      },
+      "x-role": "derived measure",
+      "x-unit": "years",
+      "x-derivation": "(end date - 2013-01-01) in days / 365.25, rounded to one decimal place, where the end date is the earliest of death, cancer_diagnosis_date and 2023-12-31.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 11
+    },
+    "cancer_diagnosis": {
+      "title": "Cancer diagnosed during follow-up",
+      "description": "Whether the regional cancer registry holds a first primary cancer diagnosed between 1 January 2013 and 31 December 2023.",
+      "x-provenance": {
+        "default": "S04:section 3"
+      },
+      "$ref": "../../common/defs.json#/$defs/yes_no"
+    },
+    "cancer_diagnosis_date": {
+      "title": "Date of cancer diagnosis",
+      "description": "Registry date of the first primary cancer diagnosed during follow-up, as YYYY-MM-DD. UNKNOWN when the registry holds no usable date.",
+      "x-provenance": {
+        "default": "S04:section 3",
+        "universe": "S04:section 3"
+      },
+      "x-universe": "Participants with a cancer diagnosed during follow-up (cancer_diagnosis = 1)",
+      "anyOf": [
+        {
+          "$ref": "../../common/defs.json#/$defs/followup_period_date"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable_text"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/unknown_text"
+        }
+      ]
+    },
+    "cancer_site": {
+      "title": "Site of the cancer diagnosed during follow-up",
+      "description": "Registry site of the first primary cancer, grouped to the study code list.",
+      "$comment": "Site codes follow the study code list (data dictionary Notes row 15). Code 99 is a real answer, not a missing-value code.",
+      "x-provenance": {
+        "default": "S04:section 3",
+        "universe": "S04:section 3"
+      },
+      "x-universe": "Participants with a cancer diagnosed during follow-up (cancer_diagnosis = 1)",
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Breast"
+        },
+        {
+          "const": 2,
+          "title": "Colon or rectum"
+        },
+        {
+          "const": 3,
+          "title": "Lung"
+        },
+        {
+          "const": 4,
+          "title": "Prostate"
+        },
+        {
+          "const": 5,
+          "title": "Ovary"
+        },
+        {
+          "const": 6,
+          "title": "Uterus"
+        },
+        {
+          "const": 7,
+          "title": "Bladder"
+        },
+        {
+          "const": 8,
+          "title": "Skin (melanoma)"
+        },
+        {
+          "const": 9,
+          "title": "Blood or lymphatic system"
+        },
+        {
+          "const": 99,
+          "title": "Other or unspecified site",
+          "x-value-kind": "value"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        }
+      ]
+    },
+    "cancer_stage": {
+      "title": "Stage of the cancer diagnosed during follow-up",
+      "description": "Registry stage at diagnosis. Not available (-555) when the registry recorded no stage.",
+      "x-provenance": {
+        "default": "S04:section 3",
+        "universe": "S04:section 3"
+      },
+      "x-universe": "Participants with a cancer diagnosed during follow-up (cancer_diagnosis = 1)",
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Stage I"
+        },
+        {
+          "const": 2,
+          "title": "Stage II"
+        },
+        {
+          "const": 3,
+          "title": "Stage III"
+        },
+        {
+          "const": 4,
+          "title": "Stage IV"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_applicable"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_available"
+        }
+      ]
+    }
+  },
+  "required": [
+    "followup_visits",
+    "vital_status",
+    "cause_of_death",
+    "followup_years",
+    "cancer_diagnosis",
+    "cancer_diagnosis_date",
+    "cancer_site",
+    "cancer_stage"
+  ]
+}

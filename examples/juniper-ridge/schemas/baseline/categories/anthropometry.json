@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/juniper-ridge/schemas/baseline/categories/anthropometry.json",
+  "title": "Anthropometry",
+  "description": "Height, weight and waist measured by clinic staff at enrolment, and the body mass index derived from them.",
+  "type": "object",
+  "x-variable-group": "anthropometry",
+  "properties": {
+    "height_cm": {
+      "title": "Standing height (cm)",
+      "description": "Clinic form item 1. Measured without shoes, to the nearest 0.1 cm.",
+      "x-provenance": {
+        "default": "S01:Variables row 19"
+      },
+      "x-unit": "cm",
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 120,
+          "maximum": 220
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_available"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/refused"
+        }
+      ]
+    },
+    "weight_kg": {
+      "title": "Body weight (kg)",
+      "description": "Clinic form item 2. Measured in light clothing, to the nearest 0.1 kg.",
+      "x-provenance": {
+        "default": "S01:Variables row 20"
+      },
+      "x-unit": "kg",
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 30,
+          "maximum": 250
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_available"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/refused"
+        }
+      ]
+    },
+    "waist_cm": {
+      "title": "Waist circumference (cm)",
+      "description": "Clinic form item 3. Measured midway between the lowest rib and the hip bone, to the nearest 0.5 cm.",
+      "x-provenance": {
+        "default": "S01:Variables row 21"
+      },
+      "x-unit": "cm",
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 40,
+          "maximum": 200
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_available"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/refused"
+        }
+      ]
+    },
+    "bmi": {
+      "title": "Body mass index (kg/m2)",
+      "description": "Derived by the data centre from measured height and weight, rounded to one decimal place.",
+      "x-provenance": {
+        "default": "S01:Variables row 22",
+        "derivation": "S01:Notes row 5"
+      },
+      "x-role": "derived measure",
+      "x-unit": "kg/m2",
+      "x-derivation": "weight_kg / (height_cm / 100)^2, rounded to one decimal place. Not available (-555) when height_cm or weight_kg holds a special code.",
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 10,
+          "maximum": 80
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_available"
+        }
+      ]
+    },
+    "bmi_category": {
+      "title": "BMI category",
+      "description": "Derived from bmi with the cut-points 18.5, 25 and 30 kg/m2.",
+      "x-provenance": {
+        "default": "S01:Variables row 23",
+        "derivation": "S01:Notes row 6"
+      },
+      "x-role": "derived measure",
+      "x-derivation": "1 when bmi < 18.5; 2 when 18.5 <= bmi < 25; 3 when 25 <= bmi < 30; 4 when bmi >= 30. Not available (-555) when bmi is.",
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Underweight (below 18.5)"
+        },
+        {
+          "const": 2,
+          "title": "Healthy weight (18.5 to 24.9)"
+        },
+        {
+          "const": 3,
+          "title": "Overweight (25.0 to 29.9)"
+        },
+        {
+          "const": 4,
+          "title": "Obesity (30.0 or above)"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/not_available"
+        }
+      ]
+    }
+  },
+  "required": [
+    "height_cm",
+    "weight_kg",
+    "waist_cm",
+    "bmi",
+    "bmi_category"
+  ]
+}

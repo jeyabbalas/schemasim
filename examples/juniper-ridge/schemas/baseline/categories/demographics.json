@@ -1,0 +1,341 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/juniper-ridge/schemas/baseline/categories/demographics.json",
+  "title": "Demographics",
+  "description": "Age and sex from the enrolment record, then Section A of the baseline questionnaire: schooling, ancestry, household, work and home area.",
+  "type": "object",
+  "x-variable-group": "demographics",
+  "properties": {
+    "age_at_enrolment": {
+      "title": "Age at enrolment (years)",
+      "description": "Completed years on the enrolment date, computed by the study office from the date of birth. The study enrolled people aged 30 to 79.",
+      "x-provenance": {
+        "default": "S01:Variables row 7",
+        "minimum": "S01:Notes row 3",
+        "maximum": "S01:Notes row 3"
+      },
+      "x-unit": "years",
+      "type": "integer",
+      "minimum": 30,
+      "maximum": 79
+    },
+    "sex_at_birth": {
+      "title": "Sex recorded at birth",
+      "description": "Taken from the enrolment record.",
+      "x-provenance": {
+        "default": "S01:Variables row 8"
+      },
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Male"
+        },
+        {
+          "const": 2,
+          "title": "Female"
+        }
+      ]
+    },
+    "education_level": {
+      "title": "Highest level of education completed",
+      "description": "Questionnaire A1: 'What is the highest level of education you have completed?'",
+      "x-provenance": {
+        "default": "S01:Variables row 9"
+      },
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Primary school or less"
+        },
+        {
+          "const": 2,
+          "title": "Lower secondary school"
+        },
+        {
+          "const": 3,
+          "title": "Upper secondary school"
+        },
+        {
+          "const": 4,
+          "title": "Vocational or technical certificate"
+        },
+        {
+          "const": 5,
+          "title": "Bachelor's degree"
+        },
+        {
+          "const": 6,
+          "title": "Postgraduate degree"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/refused"
+        }
+      ]
+    },
+    "ancestry_groups": {
+      "title": "Self-identified ancestry groups",
+      "description": "Questionnaire A2: 'Which of these groups describe your family background? Tick all that apply.' One code per box ticked, in any order. A participant who preferred not to say holds the refusal code alone.",
+      "x-provenance": {
+        "default": "S01:Variables row 10",
+        "minItems": "S01:Notes row 4",
+        "uniqueItems": "S01:Notes row 4"
+      },
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "oneOf": [
+          {
+            "const": 1,
+            "title": "African"
+          },
+          {
+            "const": 2,
+            "title": "East Asian"
+          },
+          {
+            "const": 3,
+            "title": "European"
+          },
+          {
+            "const": 4,
+            "title": "Indigenous"
+          },
+          {
+            "const": 5,
+            "title": "Latin American"
+          },
+          {
+            "const": 6,
+            "title": "Middle Eastern or North African"
+          },
+          {
+            "const": 7,
+            "title": "South Asian"
+          },
+          {
+            "const": 8,
+            "title": "Another group"
+          },
+          {
+            "$ref": "../../common/defs.json#/$defs/refused"
+          }
+        ]
+      }
+    },
+    "marital_status": {
+      "title": "Marital status at enrolment",
+      "description": "Questionnaire A3: 'What is your current marital status?'",
+      "x-provenance": {
+        "default": "S01:Variables row 11"
+      },
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Never married"
+        },
+        {
+          "const": 2,
+          "title": "Married or living with a partner"
+        },
+        {
+          "const": 3,
+          "title": "Separated or divorced"
+        },
+        {
+          "const": 4,
+          "title": "Widowed"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/refused"
+        }
+      ]
+    },
+    "household_income_band": {
+      "title": "Annual household income before tax (band)",
+      "description": "Questionnaire A4: 'Which band best describes your household's total income before tax over the last 12 months?' Amounts are in the national currency.",
+      "$comment": "Source coding: 1 to 6 income bands; 9 Prefer not to answer. The questionnaire prints 'Prefer not to answer' as response option 9, and the data keep that code instead of -999.",
+      "x-provenance": {
+        "default": "S01:Variables row 12",
+        "sentinels": "S01:Codes row 13"
+      },
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Less than 20,000"
+        },
+        {
+          "const": 2,
+          "title": "20,000 to 39,999"
+        },
+        {
+          "const": 3,
+          "title": "40,000 to 59,999"
+        },
+        {
+          "const": 4,
+          "title": "60,000 to 89,999"
+        },
+        {
+          "const": 5,
+          "title": "90,000 to 129,999"
+        },
+        {
+          "const": 6,
+          "title": "130,000 or more"
+        },
+        {
+          "const": 9,
+          "title": "Prefer not to answer",
+          "x-value-kind": "sentinel"
+        }
+      ]
+    },
+    "employment_status": {
+      "title": "Current employment status",
+      "description": "Questionnaire A5: 'Which of these best describes what you are doing at present?'",
+      "x-provenance": {
+        "default": "S01:Variables row 13"
+      },
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Employed"
+        },
+        {
+          "const": 2,
+          "title": "Self-employed"
+        },
+        {
+          "const": 3,
+          "title": "Unemployed and looking for work"
+        },
+        {
+          "const": 4,
+          "title": "Retired"
+        },
+        {
+          "const": 5,
+          "title": "Looking after home or family"
+        },
+        {
+          "const": 6,
+          "title": "Unable to work because of illness or disability"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/refused"
+        }
+      ]
+    },
+    "longest_occupation": {
+      "title": "Longest-held occupation (free text)",
+      "description": "Questionnaire A6: 'What job have you done for the longest time? Please write the job title.' Transcribed as written, cut at 80 characters.",
+      "x-provenance": {
+        "default": "S01:Variables row 14",
+        "maxLength": "S01:Notes row 14"
+      },
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 80
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/refused_text"
+        }
+      ]
+    },
+    "residence": {
+      "title": "Home area",
+      "description": "Questionnaire A7. The study office holds the full address; the data keep the area, the kind of place and how long the participant has lived there.",
+      "x-provenance": {
+        "default": "S01:Variables row 15"
+      },
+      "type": "object",
+      "properties": {
+        "region": {
+          "title": "District of residence",
+          "x-provenance": {
+            "default": "S01:Variables row 16"
+          },
+          "oneOf": [
+            {
+              "const": 1,
+              "title": "Juniper Ridge town"
+            },
+            {
+              "const": 2,
+              "title": "Cedar Hollow"
+            },
+            {
+              "const": 3,
+              "title": "Pinyon Flats"
+            },
+            {
+              "const": 4,
+              "title": "Sagebrush Valley"
+            },
+            {
+              "const": 5,
+              "title": "Elsewhere in the catchment area"
+            }
+          ]
+        },
+        "setting": {
+          "title": "Kind of place",
+          "x-provenance": {
+            "default": "S01:Variables row 17"
+          },
+          "oneOf": [
+            {
+              "const": 1,
+              "title": "Urban"
+            },
+            {
+              "const": 2,
+              "title": "Small town"
+            },
+            {
+              "const": 3,
+              "title": "Rural"
+            }
+          ]
+        },
+        "years_at_address": {
+          "title": "Years lived at the current address",
+          "description": "Questionnaire A7c: 'How many years have you lived at your current address?' Less than one year is recorded as 0.",
+          "x-provenance": {
+            "default": "S01:Variables row 18"
+          },
+          "x-unit": "years",
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 79
+            },
+            {
+              "$ref": "../../common/defs.json#/$defs/dont_know"
+            }
+          ]
+        }
+      },
+      "required": [
+        "region",
+        "setting",
+        "years_at_address"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "age_at_enrolment",
+    "sex_at_birth",
+    "education_level",
+    "ancestry_groups",
+    "marital_status",
+    "household_income_band",
+    "employment_status",
+    "longest_occupation",
+    "residence"
+  ]
+}

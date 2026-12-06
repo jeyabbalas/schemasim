@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/juniper-ridge/schemas/baseline/categories/identification.json",
+  "title": "Identification and enrolment",
+  "description": "Participant identifier and the facts the study office recorded at enrolment.",
+  "type": "object",
+  "x-variable-group": "identification",
+  "properties": {
+    "participant_id": {
+      "title": "Participant identifier",
+      "description": "Assigned by the study office at enrolment: the letters JR followed by six digits. Never reused.",
+      "x-provenance": {
+        "default": "S01:Variables row 2"
+      },
+      "x-role": "primary key",
+      "$ref": "../../common/defs.json#/$defs/participant_id"
+    },
+    "enrolment_site": {
+      "title": "Enrolment site",
+      "description": "Clinic where the participant enrolled and was measured.",
+      "x-provenance": {
+        "default": "S01:Variables row 3"
+      },
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "Juniper Ridge Health Centre"
+        },
+        {
+          "const": 2,
+          "title": "Cedar Hollow Clinic"
+        },
+        {
+          "const": 3,
+          "title": "Pinyon Flats Community Hospital"
+        },
+        {
+          "const": 4,
+          "title": "Mobile enrolment unit"
+        }
+      ]
+    },
+    "enrolment_date": {
+      "title": "Date of enrolment",
+      "description": "Date the baseline questionnaire was completed and the clinic measurements were taken, as YYYY-MM-DD. Enrolment ran from January 2010 to December 2012.",
+      "x-provenance": {
+        "default": "S01:Variables row 4"
+      },
+      "$ref": "../../common/defs.json#/$defs/enrolment_period_date"
+    },
+    "questionnaire_mode": {
+      "title": "How the baseline questionnaire was completed",
+      "x-provenance": {
+        "default": "S01:Variables row 5"
+      },
+      "oneOf": [
+        {
+          "const": 1,
+          "title": "On paper, self-completed"
+        },
+        {
+          "const": 2,
+          "title": "Online, self-completed"
+        },
+        {
+          "const": 3,
+          "title": "Interviewer-administered"
+        }
+      ]
+    },
+    "recontact_consent": {
+      "title": "Consent to be contacted about future studies",
+      "description": "Consent form item 4: 'I agree that the study team may contact me about future research.' True when the box was ticked.",
+      "x-provenance": {
+        "default": "S01:Variables row 6"
+      },
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "participant_id",
+    "enrolment_site",
+    "enrolment_date",
+    "questionnaire_mode",
+    "recontact_consent"
+  ]
+}

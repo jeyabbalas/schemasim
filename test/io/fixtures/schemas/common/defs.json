@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/schemasim-io/common/defs.json",
+  "title": "Shared definitions",
+  "$defs": {
+    "participant_id": {
+      "type": "string",
+      "pattern": "^P[0-9]{4}$"
+    },
+    "not_applicable": {
+      "const": -666,
+      "title": "Not applicable (skipped by design)",
+      "x-value-kind": "sentinel"
+    },
+    "dont_know": {
+      "const": -888,
+      "title": "Don't know",
+      "x-value-kind": "sentinel"
+    },
+    "missing": {
+      "const": -999,
+      "title": "Missing",
+      "x-value-kind": "sentinel"
+    },
+    "blank": {
+      "const": null,
+      "title": "Missing (blank cell)",
+      "x-value-kind": "sentinel"
+    }
+  }
+}

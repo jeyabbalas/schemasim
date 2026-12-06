@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.org/dreamland/sleep/categories/household.json",
+  "title": "Household",
+  "type": "object",
+  "x-variable-group": "Household",
+  "properties": {
+    "lives_alone": {
+      "title": "Lives alone",
+      "oneOf": [
+        { "const": 0, "title": "No" },
+        { "const": 1, "title": "Yes" }
+      ]
+    },
+    "household": {
+      "title": "Other household members",
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "properties": {
+          "member_number": { "title": "Member number", "x-role": "entity key", "type": "integer", "minimum": 1, "maximum": 12 },
+          "relation": {
+            "title": "Relation to participant",
+            "oneOf": [
+              { "const": "partner", "title": "Partner" },
+              { "const": "child", "title": "Child" },
+              { "const": "other", "title": "Other" }
+            ]
+          },
+          "age": {
+            "title": "Age",
+            "x-unit": "years",
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 120 },
+              { "$ref": "../../common/defs.json#/$defs/dont_know" }
+            ]
+          }
+        },
+        "required": ["member_number", "relation", "age"],
+        "additionalProperties": false
+      }
+    },
+    "address": {
+      "title": "Home address",
+      "type": "object",
+      "properties": {
+        "city": { "title": "City", "type": "string", "minLength": 1, "maxLength": 60 },
+        "region": { "title": "Region", "enum": ["north", "south", "east", "west"] }
+      },
+      "required": ["city", "region"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["lives_alone", "household", "address"]
+}

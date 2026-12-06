@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/schemasim-io/participants/participants.schema.json",
+  "title": "Participants",
+  "description": "A small fictional table that exercises every kind of value the writers must carry.",
+  "type": "array",
+  "minItems": 1,
+  "uniqueItems": true,
+  "items": {
+    "type": "object",
+    "title": "Participant",
+    "allOf": [
+      { "$ref": "categories/identity.json" },
+      { "$ref": "categories/measures.json" },
+      { "$ref": "categories/nested.json" }
+    ],
+    "unevaluatedProperties": false
+  }
+}

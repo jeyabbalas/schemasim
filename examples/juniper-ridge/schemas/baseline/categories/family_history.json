@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/juniper-ridge/schemas/baseline/categories/family_history.json",
+  "title": "Family history of cancer",
+  "description": "Section F of the baseline questionnaire: cancer in parents, siblings and children.",
+  "type": "object",
+  "x-variable-group": "family_history",
+  "properties": {
+    "family_history_cancer": {
+      "title": "Any first-degree relative diagnosed with cancer",
+      "description": "Questionnaire F1: 'Has your mother, your father, a sister, a brother or any of your children ever been diagnosed with cancer?'",
+      "x-provenance": {
+        "default": "S01:Variables row 47"
+      },
+      "oneOf": [
+        {
+          "$ref": "../../common/defs.json#/$defs/no"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/yes"
+        },
+        {
+          "$ref": "../../common/defs.json#/$defs/dont_know"
+        }
+      ]
+    },
+    "family_cancers": {
+      "title": "Cancers in first-degree relatives",
+      "description": "Questionnaire F2: one line per cancer diagnosed in a first-degree relative; a relative with two cancers takes two lines. An empty list when no relative had cancer or the participant did not know.",
+      "$comment": "Not enforceable: a site is possible for the relative named (no prostate cancer in a mother, sister or daughter; no cancer of the ovary or uterus in a father, brother or son).",
+      "x-provenance": {
+        "default": "S01:Variables row 48",
+        "maxItems": "S02:F2",
+        "universe": "S02:F1"
+      },
+      "x-universe": "Participants who reported cancer in a first-degree relative (family_history_cancer = 1); an empty list for everyone else",
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "properties": {
+          "relative": {
+            "title": "Relative",
+            "description": "Questionnaire F2a: 'Which relative?'",
+            "x-provenance": {
+              "default": "S01:Variables row 49"
+            },
+            "oneOf": [
+              {
+                "const": 1,
+                "title": "Mother"
+              },
+              {
+                "const": 2,
+                "title": "Father"
+              },
+              {
+                "const": 3,
+                "title": "Sister"
+              },
+              {
+                "const": 4,
+                "title": "Brother"
+              },
+              {
+                "const": 5,
+                "title": "Daughter"
+              },
+              {
+                "const": 6,
+                "title": "Son"
+              }
+            ]
+          },
+          "cancer_site": {
+            "title": "Site of the relative's cancer",
+            "description": "Questionnaire F2b: 'Where in the body did the cancer start?'",
+            "$comment": "Site codes follow the study code list (data dictionary Notes row 15). Code 99 is a real answer, not a missing-value code.",
+            "x-provenance": {
+              "default": "S01:Variables row 50"
+            },
+            "oneOf": [
+              {
+                "const": 1,
+                "title": "Breast"
+              },
+              {
+                "const": 2,
+                "title": "Colon or rectum"
+              },
+              {
+                "const": 3,
+                "title": "Lung"
+              },
+              {
+                "const": 4,
+                "title": "Prostate"
+              },
+              {
+                "const": 5,
+                "title": "Ovary"
+              },
+              {
+                "const": 6,
+                "title": "Uterus"
+              },
+              {
+                "const": 7,
+                "title": "Bladder"
+              },
+              {
+                "const": 8,
+                "title": "Skin (melanoma)"
+              },
+              {
+                "const": 9,
+                "title": "Blood or lymphatic system"
+              },
+              {
+                "const": 99,
+                "title": "Other or unspecified site",
+                "x-value-kind": "value"
+              },
+              {
+                "$ref": "../../common/defs.json#/$defs/dont_know"
+              }
+            ]
+          },
+          "age_at_diagnosis": {
+            "title": "Relative's age at diagnosis (years)",
+            "description": "Questionnaire F2c: 'How old was your relative when the cancer was found?'",
+            "x-provenance": {
+              "default": "S01:Variables row 51"
+            },
+            "x-unit": "years",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              {
+                "$ref": "../../common/defs.json#/$defs/dont_know"
+              }
+            ]
+          }
+        },
+        "required": [
+          "relative",
+          "cancer_site",
+          "age_at_diagnosis"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "family_history_cancer",
+    "family_cancers"
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.example.org/dreamland/common/defs.json",
+  "title": "Shared definitions",
+  "$defs": {
+    "not_applicable": {
+      "const": -666,
+      "title": "Not applicable (skipped by design)",
+      "x-value-kind": "sentinel"
+    },
+    "dont_know": {
+      "const": -888,
+      "title": "Don't know",
+      "x-value-kind": "sentinel"
+    },
+    "prefer_not": {
+      "const": -555,
+      "title": "Prefer not to answer",
+      "x-value-kind": "sentinel"
+    },
+    "participant_id": {
+      "type": "string",
+      "pattern": "^P[0-9]{4}$"
+    }
+  }
+}

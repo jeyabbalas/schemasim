@@ -1,0 +1,52 @@
+{
+  "name": "schemasim",
+  "version": "0.1.0",
+  "description": "Simulate valid tabular datasets from a JSON Schema and optional summary statistics — skip patterns, sentinel codes, nested longitudinal values and missing data included. Runs in the browser and on the command line.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Jeya Balaji Balasubramanian",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jeyabbalas/schemasim.git"
+  },
+  "homepage": "https://jeyabbalas.github.io/schemasim/",
+  "bugs": {
+    "url": "https://github.com/jeyabbalas/schemasim/issues"
+  },
+  "keywords": [
+    "json-schema",
+    "simulation",
+    "synthetic-data",
+    "epidemiology",
+    "data-dictionary",
+    "skip-patterns",
+    "missing-data",
+    "bayesian-network",
+    "parquet",
+    "csv"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "sideEffects": false,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
+    "fflate": "^0.8.3",
+    "hyparquet-writer": "^0.18.3"
+  },
+  "devDependencies": {
+    "@jeyabbalas/quac": "^1.2.0",
+    "@types/node": "^24.19.4",
+    "exceljs": "^4.4.0",
+    "hyparquet": "^1.34.1",
+    "tsup": "^9.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
