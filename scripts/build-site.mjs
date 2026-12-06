@@ -63,7 +63,7 @@ const library = await import(pathToFileURL(join(dist, 'index.js')).href);
 rmSync(out, { recursive: true, force: true });
 mkdirSync(join(out, 'reports'), { recursive: true });
 
-for (const name of ['index.html', 'styles.css', 'app.js', 'ops.js', 'worker.js']) cpSync(join(root, 'site', name), join(out, name));
+for (const name of ['index.html', 'styles.css', 'logo.svg', 'app.js', 'ops.js', 'worker.js']) cpSync(join(root, 'site', name), join(out, name));
 cpSync(join(dist, 'schemasim.browser.js'), join(out, 'schemasim.browser.js'));
 cpSync(join(root, 'schemas', 'spec.schema.json'), join(out, 'spec.schema.json'));
 // GitHub Pages: serve the files as they are.

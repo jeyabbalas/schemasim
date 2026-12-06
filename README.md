@@ -1,4 +1,4 @@
-# schemasim
+# <img src="site/logo.svg" alt="" width="32" height="32" align="absmiddle"> schemasim
 
 [![CI](https://github.com/jeyabbalas/schemasim/actions/workflows/ci.yml/badge.svg)](https://github.com/jeyabbalas/schemasim/actions/workflows/ci.yml)
 
